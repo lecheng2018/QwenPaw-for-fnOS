@@ -2661,6 +2661,9 @@ export function ChatPage(props: ChatPageProps) {
             onTouchEnd={() => {
               if (!touchActiveRef.current) return;
               touchActiveRef.current = false;
+              // Let inertia / momentum settle before auto-follow may resume;
+              // otherwise a release near the bottom yanks the view mid-fling.
+              wheelUntilRef.current = performance.now() + 220;
               const el = scrollRef.current;
               if (!el) return;
               const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
@@ -2674,6 +2677,7 @@ export function ChatPage(props: ChatPageProps) {
               if (!el) return;
               const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
               stickRef.current = near;
+              wheelUntilRef.current = performance.now() + 220;
               setAtBottom((prev) => (prev === near ? prev : near));
             }}
             onWheel={(e) => {
