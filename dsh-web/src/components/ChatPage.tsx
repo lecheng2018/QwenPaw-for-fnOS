@@ -51,6 +51,9 @@ import {
   IconFolder,
   IconPlug,
   IconShield,
+  IconEye,
+  IconSpark,
+  IconAlert,
 } from "./Icons";
 
 const COMMAND_DESC_ZH: Record<string, string> = {
@@ -82,13 +85,29 @@ function commandDescZh(name: string, desc?: string): string {
   return COMMAND_DESC_ZH[name] || desc || "";
 }
 
-const APPROVAL_LEVELS: Array<{ value: string; label: string; desc: string }> = [
-  { value: "STRICT", label: "严格", desc: "每次工具调用和外部文件访问前均需审批" },
-  { value: "SMART", label: "智能", desc: "低风险操作自动执行，中高风险需审批" },
-  { value: "JEV", label: "决策模型", desc: "规则外操作由决策模型评估风险（需配置决策模型）" },
-  { value: "AUTO", label: "自动", desc: "仅命中工具和文件审批规则的操作需审批（默认）" },
-  { value: "OFF", label: "关闭", desc: "关闭工具和文件审批" },
+type ApprovalIconName = "eye" | "spark" | "cpu" | "shield" | "alert";
+
+const APPROVAL_LEVELS: Array<{
+  value: string;
+  label: string;
+  desc: string;
+  icon: ApprovalIconName;
+  tone?: "danger";
+}> = [
+  { value: "STRICT", label: "严格", desc: "每次工具调用和外部文件访问前均需审批", icon: "eye" },
+  { value: "SMART", label: "智能", desc: "低风险操作自动执行，中高风险需审批", icon: "spark" },
+  { value: "JEV", label: "决策模型", desc: "规则外操作由决策模型评估风险（需配置决策模型）", icon: "cpu" },
+  { value: "AUTO", label: "自动", desc: "仅命中工具和文件审批规则的操作需审批（默认）", icon: "shield" },
+  { value: "OFF", label: "关闭", desc: "关闭工具和文件审批", icon: "alert", tone: "danger" },
 ];
+
+function ApprovalIcon({ icon, size = 15 }: { icon: ApprovalIconName; size?: number }) {
+  if (icon === "eye") return <IconEye size={size} />;
+  if (icon === "spark") return <IconSpark size={size} />;
+  if (icon === "cpu") return <IconCpu size={size} />;
+  if (icon === "alert") return <IconAlert size={size} />;
+  return <IconShield size={size} />;
+}
 const APPROVAL_VALUES = new Set(APPROVAL_LEVELS.map((l) => l.value));
 
 function normalizeApproval(raw: unknown): string {
@@ -526,6 +545,8 @@ export function ChatPage(props: ChatPageProps) {
   const [budgetInput, setBudgetInput] = useState<number>(0);
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickerRef = useRef<HTMLDivElement | null>(null);
+  const [approvalMenuOpen, setApprovalMenuOpen] = useState(false);
+  const approvalMenuRef = useRef<HTMLDivElement | null>(null);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [historyHasMore, setHistoryHasMore] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -1312,6 +1333,24 @@ export function ChatPage(props: ChatPageProps) {
     };
   }, [pickerOpen]);
 
+  useEffect(() => {
+    if (!approvalMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (approvalMenuRef.current && !approvalMenuRef.current.contains(e.target as Node)) {
+        setApprovalMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setApprovalMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [approvalMenuOpen]);
+
   const currentModelName = (() => {
     if (!currentModel) return "默认模型";
     for (const p of modelOptionsWithCurrent) {
@@ -1468,6 +1507,9 @@ export function ChatPage(props: ChatPageProps) {
     return () => document.removeEventListener("mousedown", onDocDown);
   }, [headerMenuOpen]);
 
+  const approvalCurrent =
+    APPROVAL_LEVELS.find((l) => l.value === effectiveApproval) || APPROVAL_LEVELS[3];
+
   const composerNode = (
     <div className={`composer-wrap ${isEmpty ? "in-hero" : ""}`}>
       {streaming ? (
@@ -1542,26 +1584,57 @@ export function ChatPage(props: ChatPageProps) {
             <IconPlus size={16} />
           </button>
           {uploading ? <span className="composer-hint">上传中…</span> : null}
-          <label className="perm-select" title="工具调用审批模式（当前会话）">
-            <IconShield size={14} />
-            <select
-              className="perm-select-input"
-              value={effectiveApproval}
-              onChange={(e) => handleApprovalChange(e.target.value)}
+          <div className="perm-picker" ref={approvalMenuRef}>
+            <button
+              type="button"
+              className="perm-trigger"
+              title="工具调用审批模式（当前会话）"
+              aria-haspopup="menu"
+              aria-expanded={approvalMenuOpen}
+              onClick={() => setApprovalMenuOpen((v) => !v)}
             >
-              {APPROVAL_LEVELS.map((level) => (
-                <option
-                  key={level.value}
-                  value={level.value}
-                  disabled={level.value === "JEV" && !decisionModelConfigured}
-                  title={level.desc}
-                >
-                  {level.label}模式
-                </option>
-              ))}
-            </select>
-            <IconChevronDown size={13} />
-          </label>
+              <span className={`perm-trigger-icon ${approvalCurrent.tone === "danger" ? "danger" : ""}`}>
+                <ApprovalIcon icon={approvalCurrent.icon} size={15} />
+              </span>
+              <span className="perm-label">{approvalCurrent.label}模式</span>
+              <IconChevronDown size={13} />
+            </button>
+            {approvalMenuOpen ? (
+              <div className="perm-menu" role="menu">
+                {APPROVAL_LEVELS.map((level) => {
+                  const selected = level.value === effectiveApproval;
+                  const disabled = level.value === "JEV" && !decisionModelConfigured;
+                  return (
+                    <button
+                      key={level.value}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      disabled={disabled}
+                      title={level.desc}
+                      className={`perm-item ${selected ? "selected" : ""} ${
+                        level.tone === "danger" ? "danger" : ""
+                      }`}
+                      onClick={() => {
+                        setApprovalMenuOpen(false);
+                        handleApprovalChange(level.value);
+                      }}
+                    >
+                      <span className="perm-item-icon">
+                        <ApprovalIcon icon={level.icon} size={15} />
+                      </span>
+                      <span className="perm-item-label">{level.label}模式</span>
+                      {selected ? (
+                        <span className="perm-item-check">
+                          <IconCheck size={15} />
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
           {approvalLevel ? (
             <button
               type="button"

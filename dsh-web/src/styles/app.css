@@ -4638,3 +4638,142 @@ body[data-ds-dark-theme] .hero-badge {
     padding: 2px 4px;
   }
 }
+
+/* ccweb-style permission picker: custom icon menu (replaces native select) */
+.perm-picker {
+  position: relative;
+  display: inline-flex;
+}
+
+.perm-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 6px 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--c-ink-2);
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.perm-trigger:hover {
+  background: color-mix(in srgb, var(--c-ink) 6%, transparent);
+  color: var(--c-ink);
+}
+
+.perm-trigger > svg {
+  flex: none;
+  color: var(--c-muted);
+}
+
+.perm-trigger-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--c-muted);
+}
+
+.perm-trigger-icon.danger {
+  color: var(--c-danger);
+}
+
+.perm-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 95;
+  min-width: 196px;
+  max-width: min(260px, calc(100vw - 28px));
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border: 1px solid var(--c-line);
+  border-radius: 12px;
+  background: var(--c-canvas);
+  box-shadow: var(--sh-soft), 0 10px 30px rgb(16 24 40 / 14%);
+}
+
+body[data-ds-dark-theme] .perm-menu {
+  background: var(--c-panel-strong);
+  border-color: var(--c-line-strong);
+  box-shadow: var(--sh-soft), 0 10px 30px rgb(0 0 0 / 55%);
+}
+
+.perm-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 34px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--c-ink);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.perm-item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--c-ink) 6%, transparent);
+}
+
+.perm-item.selected {
+  background: color-mix(in srgb, var(--c-ink) 5%, transparent);
+  font-weight: 500;
+}
+
+.perm-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.perm-item-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--c-ink-2);
+}
+
+.perm-item-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.perm-item-check {
+  display: inline-flex;
+  flex: none;
+  margin-left: 12px;
+  color: var(--c-brand);
+}
+
+.perm-item.danger {
+  color: var(--c-danger);
+}
+
+.perm-item.danger .perm-item-icon,
+.perm-item.danger .perm-item-check {
+  color: var(--c-danger);
+}
+
+.perm-item.danger.selected {
+  background: color-mix(in srgb, var(--c-danger) 8%, transparent);
+}
+
+@media (max-width: 860px) {
+  .perm-trigger {
+    font-size: 12.5px;
+    padding: 0 4px 0 6px;
+    gap: 4px;
+  }
+
+  .perm-menu {
+    left: -4px;
+    min-width: 188px;
+  }
+}
