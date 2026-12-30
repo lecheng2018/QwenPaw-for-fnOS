@@ -19,6 +19,7 @@ import {
   type ModelProvider,
   type ThinkingPreference,
   type ThinkingView,
+  type LoopModeInfo,
 } from "../api/qwenpaw";
 import {
   appendUserMessage,
@@ -54,6 +55,10 @@ import {
   IconEye,
   IconSpark,
   IconAlert,
+  IconCircleDot,
+  IconTarget,
+  IconRocket,
+  IconGear,
 } from "./Icons";
 
 const COMMAND_DESC_ZH: Record<string, string> = {
@@ -146,6 +151,84 @@ function ApprovalIcon({ icon, size = 15 }: { icon: ApprovalIconName; size?: numb
   if (icon === "alert") return <IconAlert size={size} />;
   return <IconShield size={size} />;
 }
+
+const DEFAULT_LOOP_MODE: LoopModeInfo = {
+  id: "default",
+  name: "default",
+  slash_command: "",
+  description: "The standard guarded agent loop.",
+  source: "builtin",
+};
+
+const LOOP_NAME_ZH: Record<string, string> = {
+  default: "默认",
+  mission: "任务",
+  goal: "目标",
+};
+
+const LOOP_DESC_ZH: Record<string, string> = {
+  "The standard guarded agent loop.": "标准的受控智能体 Loop。",
+  "Run a persistent multi-step mission.": "运行结构化、可持续的多步任务。",
+  "Set a goal and work until it is done.": "持续推进一个具体且可验证的目标。",
+};
+
+function loopModeName(mode: LoopModeInfo): string {
+  const i18n = mode.name_i18n || undefined;
+  const zh = i18n && (i18n["zh-CN"] || i18n.zh);
+  if (zh) return String(zh);
+  if (LOOP_NAME_ZH[mode.id]) return LOOP_NAME_ZH[mode.id];
+  return mode.name || mode.id;
+}
+
+function loopModeDesc(mode: LoopModeInfo): string {
+  const i18n = mode.description_i18n || undefined;
+  const zh = i18n && (i18n["zh-CN"] || i18n.zh);
+  if (zh) return String(zh);
+  const desc = String(mode.description || "");
+  return LOOP_DESC_ZH[desc] || desc;
+}
+
+function loopStateLabel(state: string): string {
+  if (state === "starting") return "启动中";
+  if (state === "running") return "运行中";
+  if (state === "awaiting_user") return "等待回复";
+  return state;
+}
+
+function normalizeLoopModes(modes: LoopModeInfo[]): LoopModeInfo[] {
+  const list = Array.isArray(modes) ? modes : [];
+  const source = list.some((m) => m && m.id === DEFAULT_LOOP_MODE.id)
+    ? list
+    : [DEFAULT_LOOP_MODE, ...list];
+  const seen = new Set<string>();
+  const out: LoopModeInfo[] = [];
+  for (const mode of source) {
+    if (!mode || !mode.id || seen.has(mode.id)) continue;
+    seen.add(mode.id);
+    out.push(mode);
+  }
+  if (!out.some((m) => m.id === DEFAULT_LOOP_MODE.id)) out.unshift(DEFAULT_LOOP_MODE);
+  return out;
+}
+
+function prepareLoopMessage(text: string, modes: LoopModeInfo[], selectedId: string): string {
+  const mode = modes.find((m) => m.id === selectedId);
+  if (!mode || mode.id === "default") return text;
+  const command = String(mode.slash_command || "").trim();
+  if (!command) return text;
+  const trimmed = text.trimStart();
+  // An explicit slash command typed by the user always wins.
+  if (trimmed.startsWith("/")) return text;
+  return `/${command} ${trimmed}`;
+}
+
+function LoopModeIcon({ mode, size = 16 }: { mode: LoopModeInfo; size?: number }) {
+  if (mode.id === "goal") return <IconTarget size={size} />;
+  if (mode.id === "mission") return <IconRocket size={size} />;
+  if (mode.source === "custom") return <IconSpark size={size} />;
+  if (mode.source === "plugin") return <IconPlug size={size} />;
+  return <IconCircleDot size={size} />;
+}
 const APPROVAL_VALUES = new Set(APPROVAL_LEVELS.map((l) => l.value));
 
 function normalizeApproval(raw: unknown): string {
@@ -171,6 +254,7 @@ interface ChatPageProps {
   onRefreshChats: () => void;
   rightOpen: boolean;
   onToggleRight: () => void;
+  onOpenModes?: () => void;
 }
 
 function sameItem(a: ChatItem, b: ChatItem): boolean {
@@ -553,7 +637,7 @@ function renderTranscript(items: ChatItem[], streaming: boolean) {
 }
 
 export function ChatPage(props: ChatPageProps) {
-  const { agentId, agent, chat, onChatCreated, onRefreshChats, rightOpen, onToggleRight } = props;
+  const { agentId, agent, chat, onChatCreated, onRefreshChats, rightOpen, onToggleRight, onOpenModes } = props;
 
   const [projection, setProjection] = useState<ChatProjection>(emptyProjection);
   const [streaming, setStreaming] = useState(false);
@@ -585,6 +669,11 @@ export function ChatPage(props: ChatPageProps) {
   const pickerRef = useRef<HTMLDivElement | null>(null);
   const [approvalMenuOpen, setApprovalMenuOpen] = useState(false);
   const approvalMenuRef = useRef<HTMLDivElement | null>(null);
+  const [loopModes, setLoopModes] = useState<LoopModeInfo[]>(() => normalizeLoopModes([]));
+  const [loopSelectedId, setLoopSelectedId] = useState("default");
+  const [loopMenuOpen, setLoopMenuOpen] = useState(false);
+  const loopMenuRef = useRef<HTMLDivElement | null>(null);
+  const [loopActive, setLoopActive] = useState<{ state: string; mode: LoopModeInfo } | null>(null);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [historyHasMore, setHistoryHasMore] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -1243,8 +1332,10 @@ export function ChatPage(props: ChatPageProps) {
   }
 
   async function handleSend() {
-    const text = input.trim();
-    if (!text || streaming || uploading) return;
+    const rawText = input.trim();
+    if (!rawText || streaming || uploading) return;
+    const text = prepareLoopMessage(rawText, loopModes, loopSelectedId);
+    if (loopSelectedId !== "default") setLoopSelectedId("default");
     const content: unknown[] = [];
     if (text) content.push({ type: "text", text });
     const displayAttachments: UserAttachment[] = [];
@@ -1388,6 +1479,70 @@ export function ChatPage(props: ChatPageProps) {
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [approvalMenuOpen]);
+
+  // Loop mode catalog (per workspace) + current session loop status.
+  useEffect(() => {
+    let cancelled = false;
+    qp.listLoopModes()
+      .then((list) => {
+        if (cancelled) return;
+        const normalized = normalizeLoopModes(Array.isArray(list) ? list : []);
+        setLoopModes(normalized);
+        setLoopSelectedId((cur) => (normalized.some((m) => m.id === cur) ? cur : "default"));
+      })
+      .catch(() => {
+        if (!cancelled) setLoopModes(normalizeLoopModes([]));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId]);
+
+  useEffect(() => {
+    setLoopSelectedId("default");
+    setLoopMenuOpen(false);
+  }, [chat?.id]);
+
+  useEffect(() => {
+    if (!chat?.id) {
+      setLoopActive(null);
+      return;
+    }
+    let cancelled = false;
+    qp.loopStatus({ chat_id: chat.id, session_id: chat.session_id })
+      .then((res) => {
+        if (cancelled) return;
+        if (res && res.state && res.state !== "idle" && res.mode) {
+          setLoopActive({ state: res.state, mode: res.mode });
+        } else {
+          setLoopActive(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLoopActive(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [chat?.id, chat?.session_id, streaming]);
+
+  useEffect(() => {
+    if (!loopMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (loopMenuRef.current && !loopMenuRef.current.contains(e.target as Node)) {
+        setLoopMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setLoopMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [loopMenuOpen]);
 
   const currentModelName = (() => {
     if (!currentModel) return "默认模型";
@@ -1567,6 +1722,39 @@ export function ChatPage(props: ChatPageProps) {
 
   const approvalCurrent =
     APPROVAL_LEVELS.find((l) => l.value === effectiveApproval) || APPROVAL_LEVELS[3];
+  const loopSelectedMode =
+    loopModes.find((m) => m.id === loopSelectedId) || loopModes[0] || DEFAULT_LOOP_MODE;
+  const loopBuiltin = loopModes.filter((m) => m.source === "builtin");
+  const loopExtended = loopModes.filter((m) => m.source !== "builtin");
+  const renderLoopItem = (mode: LoopModeInfo) => {
+    const selected = mode.id === loopSelectedMode.id;
+    return (
+      <button
+        key={mode.id}
+        type="button"
+        role="option"
+        aria-selected={selected}
+        className={`loop-item ${selected ? "selected" : ""}`}
+        onClick={() => {
+          setLoopSelectedId(mode.id);
+          setLoopMenuOpen(false);
+        }}
+      >
+        <span className="loop-item-icon">
+          <LoopModeIcon mode={mode} size={16} />
+        </span>
+        <span className="loop-item-copy">
+          <span className="loop-item-name">{loopModeName(mode)}</span>
+          <span className="loop-item-desc">{loopModeDesc(mode)}</span>
+        </span>
+        {selected ? (
+          <span className="loop-item-check">
+            <IconCircleDot size={15} />
+          </span>
+        ) : null}
+      </button>
+    );
+  };
 
   const composerNode = (
     <div className={`composer-wrap ${isEmpty ? "in-hero" : ""}`}>
@@ -1711,6 +1899,71 @@ export function ChatPage(props: ChatPageProps) {
               默认
             </button>
           ) : null}
+          {loopActive ? (
+            <span
+              className="loop-active"
+              title={`${loopModeName(loopActive.mode)} · ${loopStateLabel(loopActive.state)}`}
+              aria-live="polite"
+            >
+              <span className="loop-active-icon">
+                <LoopModeIcon mode={loopActive.mode} size={14} />
+              </span>
+              <span className="loop-label">{loopModeName(loopActive.mode)}</span>
+              <span className="loop-active-state">{loopStateLabel(loopActive.state)}</span>
+            </span>
+          ) : (
+            <div className="loop-picker" ref={loopMenuRef}>
+              <button
+                type="button"
+                className="loop-trigger"
+                title="Loop 模式"
+                aria-haspopup="listbox"
+                aria-expanded={loopMenuOpen}
+                onClick={() => setLoopMenuOpen((v) => !v)}
+              >
+                <span className="loop-trigger-icon">
+                  <LoopModeIcon mode={loopSelectedMode} size={14} />
+                </span>
+                <span className="loop-label">{loopModeName(loopSelectedMode)}</span>
+                <IconChevronDown size={13} />
+              </button>
+              {loopMenuOpen ? (
+                <div className="loop-menu" role="listbox" aria-label="Loop 模式">
+                  <div className="loop-menu-head">
+                    <div>
+                      <div className="loop-menu-title">Loop 模式</div>
+                      <div className="loop-menu-hint">选择智能体接下来的工作方式</div>
+                    </div>
+                    {onOpenModes ? (
+                      <button
+                        type="button"
+                        className="loop-settings-btn"
+                        title="打开运行模式设置"
+                        onClick={() => {
+                          setLoopMenuOpen(false);
+                          onOpenModes();
+                        }}
+                      >
+                        <IconGear size={16} />
+                      </button>
+                    ) : null}
+                  </div>
+                  {loopBuiltin.length ? (
+                    <section className="loop-group">
+                      <div className="loop-group-label">内置</div>
+                      {loopBuiltin.map((mode) => renderLoopItem(mode))}
+                    </section>
+                  ) : null}
+                  {loopExtended.length ? (
+                    <section className="loop-group">
+                      <div className="loop-group-label">自定义与插件</div>
+                      {loopExtended.map((mode) => renderLoopItem(mode))}
+                    </section>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          )}
           <span className="spacer" />
           <div className="model-picker" ref={pickerRef}>
             <button

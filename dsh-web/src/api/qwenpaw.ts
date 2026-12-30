@@ -69,6 +69,21 @@ export interface ChatHistory {
   } | null;
 }
 
+export interface LoopModeInfo {
+  id: string;
+  name: string;
+  slash_command: string;
+  description: string;
+  source: string;
+  name_i18n?: Record<string, string> | null;
+  description_i18n?: Record<string, string> | null;
+}
+
+export interface LoopModeStatus {
+  state?: string;
+  mode?: LoopModeInfo | null;
+}
+
 export interface ModelProvider {
   id: string;
   name: string;
@@ -501,6 +516,9 @@ export const qp = {
 
   // models
   listModels: () => request<ModelProvider[]>("/models", { cacheTtl: 30000 }),
+  listLoopModes: () => request<LoopModeInfo[]>("/loops", { cacheTtl: 15000 }),
+  loopStatus: (params: { chat_id?: string; session_id?: string }) =>
+    request<LoopModeStatus>(`/loops/status${qs(params)}`),
 
   // cron
   listCronJobs: () => request<CronJob[]>("/cron/jobs", { cacheTtl: 15000 }),

@@ -518,6 +518,7 @@ export default function App() {
               onRefreshChats={() => void loadChats()}
               rightOpen={rightOpen}
               onToggleRight={() => setRightOpen((v) => !v)}
+              onOpenModes={() => setPage("modes")}
             />
           )
         ) : null}

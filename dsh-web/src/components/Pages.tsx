@@ -1078,6 +1078,7 @@ export function ModelsPage() {
   const [poolData, setPoolData] = useState<any>(null);
   const [poolMsg, setPoolMsg] = useState<string | null>(null);
   const [disabledOpen, setDisabledOpen] = useState(false);
+  const [unconfiguredOpen, setUnconfiguredOpen] = useState(false);
   const [hasLocalModels, setHasLocalModels] = useState(false);
   useEffect(() => {
     qp.listPlugins()
@@ -1089,7 +1090,22 @@ export function ModelsPage() {
       })
       .catch(() => setHasLocalModels(false));
   }, []);
-  const enabledProviders = providers.filter((p) => p.enabled !== false);
+  const isProviderConfigured = (p: ModelProvider): boolean => {
+    const key = String(p.api_key || "").trim();
+    if (key) return true;
+    if ((p as any).oauth_connected) return true;
+    if (p.is_custom || p.is_local) return true;
+    return false;
+  };
+  // Enabled providers need a key (or OAuth / custom / local) to be usable;
+  // built-in presets without any configuration are folded into a collapsed
+  // section so the page stays focused on what actually works.
+  const enabledProviders = providers.filter(
+    (p) => p.enabled !== false && isProviderConfigured(p),
+  );
+  const unconfiguredProviders = providers.filter(
+    (p) => p.enabled !== false && !isProviderConfigured(p),
+  );
   const disabledProviders = providers.filter((p) => p.enabled === false);
 
   async function loadPool(providerId: string, tab = poolTab, search = poolSearch, offset = 0) {
@@ -1227,7 +1243,17 @@ export function ModelsPage() {
           },
         },
       );
-      setData(providers.map((p) => (p.id === provider.id ? { ...p, ...updated } : p)));
+      const nextKey =
+        updated && updated.api_key !== undefined
+          ? updated.api_key
+          : draft.api_key && draft.api_key !== provider.api_key
+            ? "******"
+            : provider.api_key;
+      setData(
+        providers.map((p) =>
+          p.id === provider.id ? { ...p, ...updated, api_key: nextKey } : p,
+        ),
+      );
       setEditingId(null);
       setMessage(`已保存 ${provider.name || provider.id}`);
     } catch (err) {
@@ -1260,7 +1286,7 @@ export function ModelsPage() {
 
   return (
     <div className="page">
-      <PageHeader title="模型" subtitle={`${providers.filter((p) => p.enabled).length} / ${providers.length} 个提供商已启用 · /api/models`}>
+      <PageHeader title="模型" subtitle={`${enabledProviders.length} 个已配置 · ${unconfiguredProviders.length} 个未配置 · ${disabledProviders.length} 个未启用 · /api/models`}>
         <button className="btn primary" onClick={() => setCustomOpen((v) => !v)}>
           {customOpen ? "取消" : "添加自定义提供商"}
         </button>
@@ -1428,6 +1454,56 @@ export function ModelsPage() {
               ) : null}
             </div>
           ))}
+          {unconfiguredProviders.length ? (
+            <div className="collapsed-section">
+              <button className="collapsed-head" onClick={() => setUnconfiguredOpen((v) => !v)}>
+                <span className="chev">{unconfiguredOpen ? <IconChevronDown size={15} /> : <IconChevronRight size={15} />}</span>
+                <span>未配置 API Key 的预设提供商（{unconfiguredProviders.length}）</span>
+              </button>
+              {unconfiguredOpen
+                ? unconfiguredProviders.map((provider) => (
+                    <div className="card provider-card" key={provider.id} style={{ marginTop: 8 }}>
+                      <div className="provider-head">
+                        <div className="list-main">
+                          <div className="list-title">
+                            <span className="name">{provider.name || provider.id}</span>
+                            <span className="badge warn">未配置 API Key</span>
+                            {provider.is_local ? <span className="badge">本地</span> : null}
+                            {typeof provider.model_count === "number" ? (
+                              <span className="badge">{provider.model_count} 个模型</span>
+                            ) : null}
+                          </div>
+                          <div className="list-desc">{provider.base_url || "（未配置 Base URL）"}</div>
+                          <div className="list-meta">{provider.id}</div>
+                        </div>
+                        <div className="provider-actions">
+                          <button className="btn small ghost" onClick={() => startEdit(provider)}>配置</button>
+                          {provider.is_custom ? (
+                            <button className="btn small ghost danger" title="删除自定义提供商" onClick={() => void removeCustom(provider)}>
+                              <IconTrash size={13} />
+                            </button>
+                          ) : null}
+                          <Toggle on={!!provider.enabled} onChange={() => void toggle(provider)} />
+                        </div>
+                      </div>
+                      {editingId === provider.id ? (
+                        <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+                          <input className="input" placeholder="Base URL" value={draft.base_url} onChange={(e) => setDraft({ ...draft, base_url: e.target.value })} />
+                          <input className="input" type="password" placeholder="新 API Key（留空不修改）" value={draft.api_key === provider.api_key ? "" : draft.api_key} onChange={(e) => setDraft({ ...draft, api_key: e.target.value })} />
+                          <input className="input" placeholder="默认模型（chat_model）" value={draft.chat_model} onChange={(e) => setDraft({ ...draft, chat_model: e.target.value })} />
+                          <div style={{ display: "flex", gap: 8 }}>
+                            <button className="btn primary small" onClick={() => void saveEdit(provider)}>
+                              <IconCheck size={13} /> 保存配置
+                            </button>
+                            <button className="btn small" onClick={() => setEditingId(null)}>取消</button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))
+                : null}
+            </div>
+          ) : null}
           {disabledProviders.length ? (
             <div className="collapsed-section">
               <button className="collapsed-head" onClick={() => setDisabledOpen((v) => !v)}>

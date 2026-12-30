@@ -22,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   setSessionModel: vi.fn(),
   setSessionThinking: vi.fn(),
   approvalAction: vi.fn(),
+  listLoopModes: vi.fn(),
+  loopStatus: vi.fn(),
 }));
 
 vi.mock("../src/api/qwenpaw", () => ({
@@ -90,6 +92,10 @@ describe("ChatPage chat switching", () => {
     mocks.getActiveModels.mockResolvedValue({});
     mocks.approvalList.mockResolvedValue({ pending_approvals: [] });
     mocks.getChatMessages.mockResolvedValue({ messages: [], has_more: false, next_before: null });
+    mocks.listLoopModes.mockResolvedValue([
+      { id: "default", name: "default", slash_command: "", description: "The standard guarded agent loop.", source: "builtin" },
+    ]);
+    mocks.loopStatus.mockResolvedValue({ state: "idle", mode: null });
   });
 
   it("clears the previous transcript when the next chat fails to load", async () => {
