@@ -315,8 +315,6 @@ const MessageItemView = memo(function MessageItemView({
     );
   }
   if (item.kind === "tool") return <ToolBlock tool={item} />;
-  const showThinking =
-    item.status === "in_progress" && !item.text.trim() && !item.reasoning.trim();
   return (
     <div className="msg-assistant">
       {item.reasoning.trim() ? (
@@ -328,7 +326,6 @@ const MessageItemView = memo(function MessageItemView({
       {item.text.trim() ? <MarkdownBody text={item.text} /> : null}
       {item.status === "failed" ? <div className="badge err">生成失败</div> : null}
       {item.status === "cancelled" ? <div className="badge">已停止</div> : null}
-      {showThinking ? <div className="muted" style={{ fontSize: 12.5 }}>正在思考…</div> : null}
     </div>
   );
 });
@@ -499,7 +496,7 @@ function renderTranscript(items: ChatItem[], streaming: boolean) {
 }
 
 export function ChatPage(props: ChatPageProps) {
-  const { agentId, agent, agents = [], onAgentChange, chat, onChatCreated, onRefreshChats, rightOpen, onToggleRight } = props;
+  const { agentId, agent, chat, onChatCreated, onRefreshChats, rightOpen, onToggleRight } = props;
 
   const [projection, setProjection] = useState<ChatProjection>(emptyProjection);
   const [streaming, setStreaming] = useState(false);
@@ -1351,7 +1348,6 @@ export function ChatPage(props: ChatPageProps) {
     if (it.kind === "user") lastUserIndex = idx;
   });
   const liveItems = lastUserIndex >= 0 ? items.slice(lastUserIndex + 1) : [];
-  const hasLiveProcess = liveItems.some((it) => it.kind !== "user");
   const streamingAnswering = liveItems.some(
     (it) => it.kind === "assistant" && it.text.trim().length > 0,
   );
@@ -1481,62 +1477,6 @@ export function ChatPage(props: ChatPageProps) {
           <span className="cs-time">已用 {streamingElapsed}s</span>
         </div>
       ) : null}
-      <div className="composer-context">
-        <label className="ctx-pill" title="当前工作区（智能体）">
-          <IconFolder size={14} />
-          <select
-            className="ctx-select"
-            value={agentId}
-            onChange={(e) => onAgentChange?.(e.target.value)}
-          >
-            {agents.length === 0 ? (
-              <option value={agentId}>{agent?.name || agentId || "default"}</option>
-            ) : null}
-            {agents.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name || a.id}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="ctx-pill" title="工具调用审批模式（当前会话）">
-          <IconShield size={14} />
-          <select
-            className="ctx-select"
-            value={effectiveApproval}
-            onChange={(e) => handleApprovalChange(e.target.value)}
-          >
-            {APPROVAL_LEVELS.map((level) => (
-              <option
-                key={level.value}
-                value={level.value}
-                disabled={level.value === "JEV" && !decisionModelConfigured}
-                title={level.desc}
-              >
-                {level.label}模式
-              </option>
-            ))}
-          </select>
-        </label>
-        {approvalLevel ? (
-          <button
-            className="ctx-reset"
-            title="恢复跟随全局默认审批模式"
-            onClick={() => {
-              setApprovalLevel(null);
-              try {
-                if (chat?.id) localStorage.removeItem(`approval_level-${chat.id}`);
-                else sessionStorage.removeItem("qp-pending-approval");
-              } catch {
-                /* ignore */
-              }
-            }}
-          >
-            默认
-          </button>
-        ) : null}
-      </div>
-
       <div className="composer-card">
         {commandMatches.length ? (
           <div className="command-popup">
@@ -1602,6 +1542,44 @@ export function ChatPage(props: ChatPageProps) {
             <IconPlus size={16} />
           </button>
           {uploading ? <span className="composer-hint">上传中…</span> : null}
+          <label className="perm-select" title="工具调用审批模式（当前会话）">
+            <IconShield size={14} />
+            <select
+              className="perm-select-input"
+              value={effectiveApproval}
+              onChange={(e) => handleApprovalChange(e.target.value)}
+            >
+              {APPROVAL_LEVELS.map((level) => (
+                <option
+                  key={level.value}
+                  value={level.value}
+                  disabled={level.value === "JEV" && !decisionModelConfigured}
+                  title={level.desc}
+                >
+                  {level.label}模式
+                </option>
+              ))}
+            </select>
+            <IconChevronDown size={13} />
+          </label>
+          {approvalLevel ? (
+            <button
+              type="button"
+              className="perm-reset"
+              title="恢复跟随全局默认审批模式"
+              onClick={() => {
+                setApprovalLevel(null);
+                try {
+                  if (chat?.id) localStorage.removeItem(`approval_level-${chat.id}`);
+                  else sessionStorage.removeItem("qp-pending-approval");
+                } catch {
+                  /* ignore */
+                }
+              }}
+            >
+              默认
+            </button>
+          ) : null}
           <span className="spacer" />
           <div className="model-picker" ref={pickerRef}>
             <button
@@ -1893,19 +1871,6 @@ export function ChatPage(props: ChatPageProps) {
               ) : (
                 <>
                   {renderTranscript(items, streaming)}
-                  {streaming && !hasLiveProcess ? (
-                    <div className="msg-assistant msg-pending" aria-live="polite">
-                      <span className="pending-dots" aria-hidden="true">
-                        <i />
-                        <i />
-                        <i />
-                      </span>
-                      <span>正在思考…</span>
-                      {streamingElapsed > 0 ? (
-                        <span className="pending-elapsed">{streamingElapsed}s</span>
-                      ) : null}
-                    </div>
-                  ) : null}
                 </>
               )}
               {projection.error ? <div className="chat-error">{projection.error}</div> : null}

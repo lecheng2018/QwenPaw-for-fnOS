@@ -4567,3 +4567,74 @@ body[data-ds-dark-theme] .hero-badge {
 .turn-group .process-msg .md-body p {
   margin-bottom: 8px;
 }
+
+/* ccweb-style permission selector inside the composer bottom row */
+.perm-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  color: var(--c-ink-2);
+  font-size: 12.5px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.perm-select:hover {
+  background: color-mix(in srgb, var(--c-ink) 6%, transparent);
+  color: var(--c-ink);
+}
+
+.perm-select > svg {
+  flex: none;
+  color: var(--c-muted);
+}
+
+.perm-select-input {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+  margin: 0;
+  max-width: 120px;
+}
+
+.perm-reset {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: var(--c-faint);
+  font-size: 11.5px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.perm-reset:hover {
+  background: color-mix(in srgb, var(--c-ink) 6%, transparent);
+  color: var(--c-ink);
+}
+
+@media (max-width: 860px) {
+  .perm-select {
+    padding: 0 4px;
+    gap: 3px;
+  }
+
+  .perm-select-input {
+    max-width: 92px;
+  }
+
+  .perm-reset {
+    font-size: 11px;
+    padding: 2px 4px;
+  }
+}
