@@ -91,10 +91,20 @@ function commandDescZh(name: string, desc?: string): string {
 }
 
 function formatTokenTotal(n: number): string {
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  const trim = (s: string) => (s.endsWith(".0") ? s.slice(0, -2) : s);
+  if (n >= 1_000_000_000) return `${trim((n / 1_000_000_000).toFixed(1))}B`;
+  if (n >= 1_000_000) return `${trim((n / 1_000_000).toFixed(1))}M`;
+  if (n >= 1_000) return `${trim((n / 1_000).toFixed(1))}K`;
   return String(Math.round(n));
+}
+
+function formatCacheHitPercent(rate: number): string {
+  const clamped = Math.max(0, Math.min(100, rate));
+  if (clamped <= 0) return "0%";
+  if (clamped >= 99.95) return "100%";
+  if (clamped < 0.1) return "<0.1%";
+  return `${clamped.toFixed(1).replace(/\.0$/, "")}%`;
 }
 
 function formatUsagePercent(p: number): string {
@@ -255,6 +265,7 @@ interface ChatPageProps {
   rightOpen: boolean;
   onToggleRight: () => void;
   onOpenModes?: () => void;
+  onNewChat?: () => void;
 }
 
 function sameItem(a: ChatItem, b: ChatItem): boolean {
@@ -637,7 +648,7 @@ function renderTranscript(items: ChatItem[], streaming: boolean) {
 }
 
 export function ChatPage(props: ChatPageProps) {
-  const { agentId, agent, chat, onChatCreated, onRefreshChats, rightOpen, onToggleRight, onOpenModes } = props;
+  const { agentId, agent, chat, onChatCreated, onRefreshChats, rightOpen, onToggleRight, onOpenModes, onNewChat } = props;
 
   const [projection, setProjection] = useState<ChatProjection>(emptyProjection);
   const [streaming, setStreaming] = useState(false);
@@ -674,6 +685,8 @@ export function ChatPage(props: ChatPageProps) {
   const [loopMenuOpen, setLoopMenuOpen] = useState(false);
   const loopMenuRef = useRef<HTMLDivElement | null>(null);
   const [loopActive, setLoopActive] = useState<{ state: string; mode: LoopModeInfo } | null>(null);
+  const [usageOpen, setUsageOpen] = useState(false);
+  const usageRef = useRef<HTMLDivElement | null>(null);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [historyHasMore, setHistoryHasMore] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -1082,6 +1095,12 @@ export function ChatPage(props: ChatPageProps) {
     } catch {
       /* ignore storage failures */
     }
+  }
+
+  async function handleCompactContext() {
+    if (!chat || streaming) return;
+    setError(null);
+    await runStream(chat, [{ type: "text", text: "/compact" }], "/compact");
   }
 
   const thinkingControl = thinkingView?.control;
@@ -1544,6 +1563,24 @@ export function ChatPage(props: ChatPageProps) {
     };
   }, [loopMenuOpen]);
 
+  useEffect(() => {
+    if (!usageOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (usageRef.current && !usageRef.current.contains(e.target as Node)) {
+        setUsageOpen(false);
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setUsageOpen(false);
+    };
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [usageOpen]);
+
   const currentModelName = (() => {
     if (!currentModel) return "默认模型";
     for (const p of modelOptionsWithCurrent) {
@@ -1606,6 +1643,47 @@ export function ChatPage(props: ChatPageProps) {
         usage.max_input_length ? ` / ${usage.max_input_length}` : ""
       } tokens${totalTokens > 0 ? ` · 累计 ${totalTokens} tokens` : ""}`
     : undefined;
+  const usageStats = (() => {
+    const raw = (projection.usage || {}) as Record<string, unknown>;
+    const num = (v: unknown) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : 0;
+    };
+    const rows: Array<{ label: string; value: string; tone?: "ok" }> = [];
+    const total = num(raw.total_tokens) || totalTokens;
+    const input = num(raw.prompt_tokens);
+    const output = num(raw.completion_tokens);
+    const cacheRead = num(raw.cache_read_tokens ?? raw.session_cache_read_tokens);
+    const eligible = num(
+      raw.cache_eligible_input_tokens ?? raw.session_cache_eligible_input_tokens,
+    );
+    const cacheWrite = num(raw.cache_write_tokens);
+    const rawHit = raw.cache_hit_rate ?? raw.session_cache_hit_rate;
+    let hitRate: number | null =
+      rawHit !== undefined && rawHit !== null && Number.isFinite(Number(rawHit))
+        ? Number(rawHit)
+        : null;
+    if (hitRate === null && eligible > 0) hitRate = (cacheRead / eligible) * 100;
+    if (total > 0) rows.push({ label: "合计", value: `${formatTokenTotal(total)} tok` });
+    if (input > 0) rows.push({ label: "输入", value: formatTokenTotal(input) });
+    if (output > 0) rows.push({ label: "输出", value: formatTokenTotal(output) });
+    if (eligible > 0) {
+      rows.push({
+        label: "未命中缓存",
+        value: formatTokenTotal(Math.max(0, eligible - cacheRead)),
+      });
+    }
+    if (cacheRead > 0) rows.push({ label: "缓存读取", value: formatTokenTotal(cacheRead) });
+    if (cacheWrite > 0) rows.push({ label: "缓存写入", value: formatTokenTotal(cacheWrite) });
+    if (hitRate !== null) {
+      rows.push({
+        label: "缓存命中",
+        value: formatCacheHitPercent(hitRate),
+        tone: hitRate > 0 ? "ok" : undefined,
+      });
+    }
+    return rows;
+  })();
 
   async function loadOlderMessages() {
     if (!chat || !historyCursor || loadingOlder) return;
@@ -2082,21 +2160,96 @@ export function ChatPage(props: ChatPageProps) {
         <span className="composer-keyhint">Enter 发送 · Shift+Enter 换行</span>
         <span className="spacer" />
         {usagePercent !== null ? (
-          <span
-            className={`ctx-usage ${
-              usagePercent >= 85 ? "danger" : usagePercent >= 70 ? "warn" : ""
-            }`}
-            title={usageTitle}
-          >
-            {totalTokens > 0 ? (
-              <>
-                <span className="ctx-total">{formatTokenTotal(totalTokens)}</span>
-                <span className="ctx-sep">·</span>
-              </>
+          <div className="usage-picker" ref={usageRef}>
+            <button
+              type="button"
+              className={`ctx-usage ${
+                usagePercent >= 85 ? "danger" : usagePercent >= 70 ? "warn" : ""
+              }`}
+              title={usageTitle}
+              aria-haspopup="dialog"
+              aria-expanded={usageOpen}
+              onClick={() => setUsageOpen((v) => !v)}
+            >
+              {totalTokens > 0 ? (
+                <>
+                  <span className="ctx-total">{formatTokenTotal(totalTokens)}</span>
+                  <span className="ctx-sep">·</span>
+                </>
+              ) : null}
+              <ContextRing percent={usagePercent} />
+              <span className="ctx-percent">{formatUsagePercent(usagePercent)}%</span>
+            </button>
+            {usageOpen ? (
+              <div
+                className={`usage-popover ${
+                  usagePercent >= 85 ? "danger" : usagePercent >= 70 ? "warn" : ""
+                }`}
+                role="dialog"
+                aria-label="上下文用量"
+              >
+                <div className="usage-top">
+                  <span className="usage-title">上下文占用</span>
+                  <span className="usage-rate">
+                    {formatUsagePercent(usagePercent)}%
+                  </span>
+                </div>
+                <div className="usage-bar">
+                  <span
+                    style={{
+                      width: `${Math.max(0, Math.min(100, usagePercent))}%`,
+                    }}
+                  />
+                </div>
+                <div className="usage-row usage-used">
+                  <span>已用</span>
+                  <span>
+                    {formatTokenTotal(Number(usage?.estimated_tokens) || 0)} /{" "}
+                    {formatTokenTotal(Number(usage?.max_input_length) || 0)}
+                  </span>
+                </div>
+                {usageStats.length ? (
+                  <>
+                    <div className="usage-divider" />
+                    {usageStats.map((row) => (
+                      <div className="usage-row" key={row.label}>
+                        <span>{row.label}</span>
+                        <span className={row.tone === "ok" ? "usage-ok" : undefined}>
+                          {row.value}
+                        </span>
+                      </div>
+                    ))}
+                  </>
+                ) : null}
+                <div className="usage-divider" />
+                <div className="usage-manage-label">上下文管理</div>
+                <div className="usage-actions">
+                  <button
+                    type="button"
+                    className="btn small"
+                    disabled={!chat || streaming}
+                    title={!chat ? "当前没有进行中的会话" : "发送 /compact 压缩上下文"}
+                    onClick={() => {
+                      setUsageOpen(false);
+                      void handleCompactContext();
+                    }}
+                  >
+                    压缩
+                  </button>
+                  <button
+                    type="button"
+                    className="btn small"
+                    onClick={() => {
+                      setUsageOpen(false);
+                      onNewChat?.();
+                    }}
+                  >
+                    新对话
+                  </button>
+                </div>
+              </div>
             ) : null}
-            <ContextRing percent={usagePercent} />
-            <span className="ctx-percent">{formatUsagePercent(usagePercent)}%</span>
-          </span>
+          </div>
         ) : null}
         {chat?.status === "idle" && projection.finished ? <span>已完成</span> : null}
       </div>

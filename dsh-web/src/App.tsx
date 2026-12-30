@@ -405,6 +405,12 @@ export default function App() {
     [agents, agentId],
   );
 
+  const startNewChat = useCallback(() => {
+    pendingRestoreRef.current = null;
+    setActiveChatId(null);
+    setPage("chat");
+  }, []);
+
   const handleDeleteChat = useCallback(
     async (id: string) => {
       try {
@@ -465,11 +471,7 @@ export default function App() {
             setActiveChatId(id);
             setPage("chat");
           }}
-          onNewChat={() => {
-            pendingRestoreRef.current = null;
-            setActiveChatId(null);
-            setPage("chat");
-          }}
+          onNewChat={startNewChat}
           onDeleteChat={(id) => void handleDeleteChat(id)}
           page={page}
           onPage={setPage}
@@ -519,6 +521,7 @@ export default function App() {
               rightOpen={rightOpen}
               onToggleRight={() => setRightOpen((v) => !v)}
               onOpenModes={() => setPage("modes")}
+              onNewChat={startNewChat}
             />
           )
         ) : null}

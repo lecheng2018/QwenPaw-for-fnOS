@@ -12,6 +12,7 @@
 - **刷新恢复现场**：当前会话写入地址栏 `#/chat/<id>` 与 `localStorage`，刷新后恢复会话与当前页面（`#/models` 等），切换工作区时清空会话选择。
 - **管理页面**：文件（树/预览/编辑/上传/项目目录）、终端（xterm.js）、Git 与检查点、定时任务（人类可读调度/下次运行/历史）、技能与技能池、插件与插件市场、MCP、模型（启用/未启用折叠、模型池、本地模型、自定义提供商/测试/发现/OAuth）、智能体（编辑/排序/记忆图谱/标签）、渠道（schema 表单、扫码登录、冲突检查）、运行模式、ACP、环境变量、备份（SSE 进度）、社区、PawApp、导入（Codex/Qoder）、用量统计、运行与安全、Hub 控制台、账号与安全等。
 - **外观**：对齐 ccweb 的暖白/陶土色系与圆角排版（`#fff / #f7f7f8 / #d97757`），深色主题随系统或手动切换并持久化。
+- **上下文用量弹层**：输入框右下角显示 `累计 tokens · ◔ 上下文百分比`（可点击），点击弹出 ccweb 风格面板：上下文占用进度条、已用/上限、合计/输入/输出/缓存读写/缓存命中率（Data 来自 `/console/chat` turn_usage 与历史 context_state），以及「压缩」（发送 `/compact`）/「新对话」入口。
 
 ## 构建
 
@@ -74,7 +75,8 @@ node serve.mjs
 - `app-auth.test.tsx`：开启鉴权且无本地令牌时显示登录页，而不是停在「正在连接…」；
 - `files-panel.test.tsx`：快速切换文件时丢弃迟到的旧读取，保存使用当前文件的路径 / 内容 / ETag；
 - `chat-history-switch.test.tsx`：切换会话后加载失败不保留上一会话消息；缓存命中时恢复该会话自己的 `lastTurnId`，分叉目标正确；
-- `loop-picker.test.tsx`：选择 Loop 模式（如「任务」）后发送自动附加 `/mission` 前缀，发送后选择器复位为「默认」。
+- `loop-picker.test.tsx`：选择 Loop 模式（如「任务」）后发送自动附加 `/mission` 前缀，发送后选择器复位为「默认」；
+- `usage-popover.test.tsx`：点击上下文用量指示器弹出统计卡片（已用 / 合计 / 输入 / 输出 / 缓存命中 / 上下文管理）。
 
 CI（`.github/workflows/ci.yml` 的 `dsh-web` job）会执行 `npm ci`、`npm test`、`npm run build` 并校验构建产物里的 base-path 占位 token。
 
