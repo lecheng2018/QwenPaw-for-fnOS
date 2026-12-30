@@ -63,6 +63,7 @@ import {
   IconFile,
   IconSearch,
   IconWrench,
+  IconArrowDown,
 } from "./Icons";
 
 const COMMAND_DESC_ZH: Record<string, string> = {
@@ -872,6 +873,8 @@ export function ChatPage(props: ChatPageProps) {
   const [loopActive, setLoopActive] = useState<{ state: string; mode: LoopModeInfo } | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);
   const usageRef = useRef<HTMLDivElement | null>(null);
+  const [atBottom, setAtBottom] = useState(true);
+  const smoothToBottomRef = useRef(false);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [historyHasMore, setHistoryHasMore] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -929,6 +932,19 @@ export function ChatPage(props: ChatPageProps) {
     if (el) el.scrollTop = el.scrollHeight;
   }, []);
 
+  const jumpToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    smoothToBottomRef.current = true;
+    stickRef.current = true;
+    setAtBottom(true);
+    if (typeof el.scrollTo === "function") {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, []);
+
   // Live elapsed counter shown while waiting for / receiving a response.
   // It is anchored to the turn's real start time (response.created_at from
   // the server / last user message timestamp), so refreshing a running chat
@@ -946,6 +962,15 @@ export function ChatPage(props: ChatPageProps) {
     ? Math.max(0, Math.floor((nowTs - elapsedBase) / 1000))
     : 0;
 
+  // Reflect generation state in the browser tab title.
+  useEffect(() => {
+    const base = "QwenPaw · dsh web";
+    document.title = streaming ? "● 正在生成… · QwenPaw" : base;
+    return () => {
+      document.title = base;
+    };
+  }, [streaming]);
+
   useEffect(() => {
     if (stickRef.current) scrollToBottom();
   }, [projection.items, streaming, scrollToBottom]);
@@ -955,6 +980,8 @@ export function ChatPage(props: ChatPageProps) {
     // created it and started the request); do not reset its fold here.
     if (streamingRef.current && activeStreamChatRef.current === chat?.id) return;
     stickRef.current = true;
+    smoothToBottomRef.current = false;
+    setAtBottom(true);
     setError(null);
     setAttachments([]);
     setInput("");
@@ -2598,7 +2625,11 @@ export function ChatPage(props: ChatPageProps) {
             ref={scrollRef}
             onScroll={(e) => {
               const el = e.currentTarget;
-              stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+              const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+              if (near) smoothToBottomRef.current = false;
+              if (smoothToBottomRef.current) return;
+              stickRef.current = near;
+              setAtBottom((prev) => (prev === near ? prev : near));
             }}
           >
             <div className="chat-column">
@@ -2659,6 +2690,19 @@ export function ChatPage(props: ChatPageProps) {
                 </div>
               ))}
             </div>
+            {!atBottom ? (
+              <div className="scroll-bottom-row">
+                <button
+                  type="button"
+                  className="scroll-bottom-btn"
+                  title="回到底部"
+                  aria-label="回到底部"
+                  onClick={jumpToBottom}
+                >
+                  <IconArrowDown size={18} />
+                </button>
+              </div>
+            ) : null}
           </div>
           {composerNode}
         </>

@@ -5409,3 +5409,76 @@ body[data-ds-dark-theme] .ctx-usage-popover {
 .process-reason-md .md-body code {
   font-size: 12px;
 }
+
+/* floating scroll-to-bottom button + subtle streamed row entrance */
+.scroll-bottom-row {
+  position: sticky;
+  bottom: 6px;
+  z-index: 6;
+  display: flex;
+  justify-content: flex-end;
+  height: 36px;
+  margin-top: -36px;
+  padding-right: 8px;
+  pointer-events: none;
+}
+
+.scroll-bottom-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--c-line);
+  border-radius: 50%;
+  background: var(--c-canvas);
+  color: var(--c-ink-2);
+  box-shadow: var(--sh-soft), 0 4px 14px rgb(16 24 40 / 12%);
+  cursor: pointer;
+  transition: background 0.12s ease, transform 0.12s ease;
+}
+
+.scroll-bottom-btn:hover {
+  background: var(--c-panel-strong);
+  transform: translateY(-1px);
+}
+
+body[data-ds-dark-theme] .scroll-bottom-btn {
+  background: var(--c-panel-strong);
+  border-color: var(--c-line-strong);
+}
+
+@keyframes row-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.chat-column > .msg-user-row,
+.chat-column > .msg-assistant,
+.chat-column > .tool-card,
+.chat-column > .live-process-head {
+  animation: row-in 0.16s ease-out;
+}
+
+.chat-code-block pre {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-column > .msg-user-row,
+  .chat-column > .msg-assistant,
+  .chat-column > .tool-card,
+  .chat-column > .live-process-head,
+  .live-spinner,
+  .cs-spark {
+    animation: none;
+  }
+}
