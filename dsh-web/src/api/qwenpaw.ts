@@ -457,20 +457,31 @@ export const qp = {
     return { runId };
   },
   reconnectChat: async (
-    body: Record<string, unknown>,
+    session: { session_id: string; user_id?: string; channel?: string },
     signal: AbortSignal,
     onEvent: (event: any) => void,
   ): Promise<{ runId: string | null }> => {
-    const response = await fetch(apiUrl("/console/chat"), {
-      method: "POST",
-      headers: authHeaders({
-        "Content-Type": "application/json",
-        Accept: "text/event-stream",
-        "Cache-Control": "no-cache",
-      }),
-      body: JSON.stringify({ ...body, reconnect: true }),
-      signal,
-    });
+    // Same shape the official console uses: reconnect only carries the
+    // chat's own identity (important for QQ / subagent / cron chats whose
+    // channel and user_id are not "console"/"default") plus the replay flag.
+    const response = await fetch(
+      apiUrl(`/console/chat?${new URLSearchParams({ materialized_replay: "1" }).toString()}`),
+      {
+        method: "POST",
+        headers: authHeaders({
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+          "Cache-Control": "no-cache",
+        }),
+        body: JSON.stringify({
+          reconnect: true,
+          session_id: session.session_id,
+          user_id: session.user_id || "default",
+          channel: session.channel || "console",
+        }),
+        signal,
+      },
+    );
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const runId = response.headers.get("X-QwenPaw-Run-Id");
     await readSse(response, onEvent);

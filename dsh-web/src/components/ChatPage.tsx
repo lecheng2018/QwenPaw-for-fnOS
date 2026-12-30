@@ -1247,10 +1247,18 @@ export function ChatPage(props: ChatPageProps) {
     if (thinkingAtSend && thinkingAtSend.level && thinkingAtSend.level !== "inherit") {
       requestContext.session_thinking = thinkingAtSend;
     }
+    // Chats can originate from other channels (QQ, cron, subagents, ...).
+    // Requests must speak as that chat's own identity or the backend rejects
+    // the expected_chat_id tuple / fails to resolve the reconnect session.
+    const chatIdentity = {
+      session_id: target.session_id,
+      user_id: String((target as any).user_id || "default"),
+      channel: String((target as any).channel || "console"),
+    };
     const body: Record<string, unknown> = {
       input: content ? [{ role: "user", content }] : [],
-      user_id: "default",
-      channel: "console",
+      user_id: chatIdentity.user_id,
+      channel: chatIdentity.channel,
       stream: true,
       session_id: target.session_id,
       expected_chat_id: target.id,
@@ -1263,14 +1271,14 @@ export function ChatPage(props: ChatPageProps) {
     };
     try {
       if (content) await qp.sendChat(body, controller.signal, onEvent);
-      else await qp.reconnectChat(body, controller.signal, onEvent);
+      else await qp.reconnectChat(chatIdentity, controller.signal, onEvent);
       // Network stream ended before a terminal response: try resuming the run.
       if (!fold.finished && !controller.signal.aborted) {
         for (let attempt = 0; attempt < 2 && !fold.finished; attempt += 1) {
           await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
           if (controller.signal.aborted) break;
           try {
-            await qp.reconnectChat(body, controller.signal, onEvent);
+            await qp.reconnectChat(chatIdentity, controller.signal, onEvent);
           } catch {
             /* keep trying until attempts exhausted */
           }
@@ -1289,7 +1297,7 @@ export function ChatPage(props: ChatPageProps) {
             await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
             if (controller.signal.aborted) break;
             try {
-              await qp.reconnectChat(body, controller.signal, onEvent);
+              await qp.reconnectChat(chatIdentity, controller.signal, onEvent);
               resumed = true;
               break;
             } catch {
