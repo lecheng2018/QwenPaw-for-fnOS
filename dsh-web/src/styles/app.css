@@ -2885,6 +2885,16 @@ body[data-ds-dark-theme] .hero-badge {
   overflow-anchor: none;
 }
 
+/* While a reply is streaming, rows above the viewport still change height
+   (new steps append, reasoning/tool rows resize). content-visibility:auto
+   would substitute their estimated 96px intrinsic height and make the view
+   jump up and down as the user scrolls up mid-generation; keep live rows
+   fully laid out until the turn finishes. */
+.chat-scroll.streaming .chat-column > * {
+  content-visibility: visible;
+  contain-intrinsic-size: none;
+}
+
 /* collapsed reasoning + tool-call group after a finished turn */
 
 .process-group {

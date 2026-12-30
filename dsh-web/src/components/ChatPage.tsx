@@ -854,6 +854,8 @@ export function ChatPage(props: ChatPageProps) {
   const chatRef = useRef<ChatSpec | null>(chat);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stickRef = useRef(true);
+  const touchActiveRef = useRef(false);
+  const wheelUntilRef = useRef(0);
   const latestProjRef = useRef<ChatProjection>(emptyProjection());
   const flushTimerRef = useRef<number | null>(null);
   const lastFlushRef = useRef(0);
@@ -897,7 +899,13 @@ export function ChatPage(props: ChatPageProps) {
 
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    // Never fight an active touch gesture or wheel scrolling: on iOS Safari a
+    // programmatic scrollTop write during momentum scrolling causes visible
+    // up/down jitter.
+    if (touchActiveRef.current) return;
+    if (typeof performance !== "undefined" && performance.now() < wheelUntilRef.current) return;
+    el.scrollTop = el.scrollHeight;
   }, []);
 
   const jumpToBottom = useCallback(() => {
@@ -908,8 +916,12 @@ export function ChatPage(props: ChatPageProps) {
     setAtBottom(true);
     if (typeof el.scrollTo === "function") {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      window.setTimeout(() => {
+        smoothToBottomRef.current = false;
+      }, 700);
     } else {
       el.scrollTop = el.scrollHeight;
+      smoothToBottomRef.current = false;
     }
   }, []);
 
@@ -940,7 +952,8 @@ export function ChatPage(props: ChatPageProps) {
   }, [streaming]);
 
   useEffect(() => {
-    if (stickRef.current) scrollToBottom();
+    if (!stickRef.current) return;
+    scrollToBottom();
   }, [projection.items, streaming, scrollToBottom]);
 
   useEffect(() => {
@@ -2626,11 +2639,59 @@ export function ChatPage(props: ChatPageProps) {
       ) : (
         <>
           <div
-            className="chat-scroll"
+            className={`chat-scroll${streaming ? " streaming" : ""}`}
             ref={scrollRef}
+            onTouchStart={(e) => {
+              if ((e.target as HTMLElement | null)?.closest?.(".scroll-bottom-btn")) return;
+              // Pause auto-follow immediately, before the compositor emits its
+              // first scroll event; otherwise a streaming flush yanks the view
+              // back to the bottom and produces a tug-of-war bounce.
+              touchActiveRef.current = true;
+              smoothToBottomRef.current = false;
+              stickRef.current = false;
+            }}
+            onTouchMove={() => {
+              if (!touchActiveRef.current) return;
+              const el = scrollRef.current;
+              if (!el) return;
+              const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+              if (!near) stickRef.current = false;
+              setAtBottom((prev) => (prev === near ? prev : near));
+            }}
+            onTouchEnd={() => {
+              if (!touchActiveRef.current) return;
+              touchActiveRef.current = false;
+              const el = scrollRef.current;
+              if (!el) return;
+              const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+              stickRef.current = near;
+              setAtBottom((prev) => (prev === near ? prev : near));
+            }}
+            onTouchCancel={() => {
+              if (!touchActiveRef.current) return;
+              touchActiveRef.current = false;
+              const el = scrollRef.current;
+              if (!el) return;
+              const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+              stickRef.current = near;
+              setAtBottom((prev) => (prev === near ? prev : near));
+            }}
+            onWheel={(e) => {
+              // Wheel / trackpad scrolling should not be overridden mid-gesture.
+              wheelUntilRef.current = performance.now() + 180;
+              if (e.deltaY < 0) {
+                smoothToBottomRef.current = false;
+                stickRef.current = false;
+              }
+            }}
             onScroll={(e) => {
               const el = e.currentTarget;
               const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+              if (touchActiveRef.current) {
+                if (!near) stickRef.current = false;
+                setAtBottom((prev) => (prev === near ? prev : near));
+                return;
+              }
               if (near) smoothToBottomRef.current = false;
               if (smoothToBottomRef.current) return;
               stickRef.current = near;
