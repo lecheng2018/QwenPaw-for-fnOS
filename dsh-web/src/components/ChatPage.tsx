@@ -1,0 +1,1948 @@
+import { flushSync } from "react-dom";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
+import {
+  qp,
+  type AgentInfo,
+  type ChatSpec,
+  type PendingApproval,
+  type CommandInfo,
+  type ModelProvider,
+  type ThinkingPreference,
+  type ThinkingView,
+} from "../api/qwenpaw";
+import {
+  appendUserMessage,
+  applyStreamEvent,
+  createStreamFold,
+  emptyProjection,
+  projectHistory,
+  type ChatItem,
+  type ChatProjection,
+  type StreamFoldState,
+  type ToolCallItem,
+  type UserAttachment,
+} from "../lib/chatModel";
+import { copyTextToClipboard, renderMarkdown } from "../lib/format";
+import { uid } from "../lib/uuid";
+import {
+  IconChevronDown,
+  IconPlus,
+  IconCpu,
+  IconSend,
+  IconStop,
+  IconPaperclip,
+  IconSidebar,
+  IconChevronRight,
+  IconX,
+  IconRefresh,
+  IconCheck,
+  IconEdit,
+  IconFolder,
+  IconPlug,
+  IconShield,
+} from "./Icons";
+
+const COMMAND_DESC_ZH: Record<string, string> = {
+  advisor: "由更强模型规划并在需要时介入，日常由更便宜的模型执行",
+  approval: "查看或设置工具审批模式",
+  approve: "批准待审批的工具调用",
+  deny: "拒绝待审批的工具调用",
+  auto_memory_status: "查看自动记忆状态",
+  checkpoint: "查看与管理对话检查点（自动 / 时间线 / 快照 / 恢复 / GC / 重置）",
+  clear: "清空对话上下文",
+  compact: "压缩对话上下文（可附带指令）",
+  "cron-create": "创建或替换定时任务",
+  "cron-delete": "删除定时任务",
+  "cron-list": "列出定时任务",
+  goal: "设定目标，智能体持续执行直到完成",
+  mission: "启动任务模式：拆解、执行并验证复杂任务",
+  mode: "关闭当前生效的自定义循环模式",
+  model: "查看或切换 AI 模型",
+  reme: "运行并查看 ReMe 记忆操作",
+  "shell-local": "当前会话改用本地 shell",
+  skills: "列出当前会话可用技能及其命令",
+  "tool-bg": "把运行中的工具调用转入后台",
+  "tool-cancel": "取消运行中的工具调用",
+  tools: "列出当前会话活跃的工具调用",
+  "new-mode": "自定义 Gate 流程",
+};
+
+function commandDescZh(name: string, desc?: string): string {
+  return COMMAND_DESC_ZH[name] || desc || "";
+}
+
+const APPROVAL_LEVELS: Array<{ value: string; label: string; desc: string }> = [
+  { value: "STRICT", label: "严格", desc: "每次工具调用和外部文件访问前均需审批" },
+  { value: "SMART", label: "智能", desc: "低风险操作自动执行，中高风险需审批" },
+  { value: "JEV", label: "决策模型", desc: "规则外操作由决策模型评估风险（需配置决策模型）" },
+  { value: "AUTO", label: "自动", desc: "仅命中工具和文件审批规则的操作需审批（默认）" },
+  { value: "OFF", label: "关闭", desc: "关闭工具和文件审批" },
+];
+const APPROVAL_VALUES = new Set(APPROVAL_LEVELS.map((l) => l.value));
+
+function normalizeApproval(raw: unknown): string {
+  const upper = String(raw || "AUTO").toUpperCase();
+  return APPROVAL_VALUES.has(upper) ? upper : "AUTO";
+}
+
+interface UploadedAttachment {
+  id: string;
+  name: string;
+  mime: string;
+  stored: string;
+  previewUrl?: string;
+}
+
+interface ChatPageProps {
+  agentId: string;
+  agent?: AgentInfo;
+  agents?: AgentInfo[];
+  onAgentChange?: (id: string) => void;
+  chat: ChatSpec | null;
+  onChatCreated: (chat: ChatSpec) => void;
+  onRefreshChats: () => void;
+  rightOpen: boolean;
+  onToggleRight: () => void;
+}
+
+function sameItem(a: ChatItem, b: ChatItem): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "user" && b.kind === "user") {
+    return (
+      a.text === b.text &&
+      (a.attachments?.length || 0) === (b.attachments?.length || 0) &&
+      a.ts === b.ts
+    );
+  }
+  if (a.kind === "assistant" && b.kind === "assistant") {
+    return (
+      a.text === b.text &&
+      a.reasoning === b.reasoning &&
+      a.status === b.status &&
+      a.ts === b.ts
+    );
+  }
+  if (a.kind === "tool" && b.kind === "tool") {
+    return (
+      a.name === b.name &&
+      a.args === b.args &&
+      a.output === b.output &&
+      a.status === b.status &&
+      a.callId === b.callId
+    );
+  }
+  return false;
+}
+
+/**
+ * Copy the live fold into a render projection, reusing unchanged item objects
+ * so React.memo skips re-rendering (and re-parsing markdown for) old messages
+ * during token streaming.
+ */
+function snapshot(fold: StreamFoldState, prev?: ChatProjection): ChatProjection {
+  const prevById = new Map<string, ChatItem>();
+  if (prev) {
+    for (const item of prev.items) prevById.set(item.id, item);
+  }
+  const items = fold.items.map((item) => {
+    const old = prevById.get(item.id);
+    if (old && sameItem(old, item)) return old;
+    return { ...item };
+  });
+  return {
+    items,
+    usage: fold.usage,
+    contextUsage: fold.contextUsage,
+    error: fold.error,
+    finished: fold.finished,
+    responseStatus: fold.responseStatus,
+  };
+}
+
+interface HistoryCacheEntry {
+  ts: number;
+  history: any;
+}
+const historyCache = new Map<string, HistoryCacheEntry>();
+const HISTORY_CACHE_TTL = 20000;
+
+function summarizeArgs(args: string): string {
+  const firstLine = (args || "").trim().split(/\r?\n/)[0] || "";
+  return firstLine.length > 120 ? `${firstLine.slice(0, 117)}…` : firstLine;
+}
+
+function toolStatusLabel(status: string): string {
+  if (status === "completed") return "";
+  if (status === "failed") return "失败";
+  return "运行中";
+}
+
+const TOOL_OUTPUT_MAX = 4000;
+
+const ToolBlock = memo(function ToolBlock({ tool }: { tool: ToolCallItem }) {
+  const status = toolStatusLabel(tool.status);
+  const [showAllOutput, setShowAllOutput] = useState(false);
+  const fullOutput = tool.output ?? "";
+  const outputTooLong = fullOutput.length > TOOL_OUTPUT_MAX;
+  const shownOutput = outputTooLong && !showAllOutput
+    ? `${fullOutput.slice(0, TOOL_OUTPUT_MAX)}\n…（已截断，共 ${fullOutput.length} 字）`
+    : fullOutput;
+  return (
+    <details className="tool-card">
+      <summary>
+        <span className="chev">
+          <IconChevronRight size={14} />
+        </span>
+        <span className="tool-name">{tool.name || "工具调用"}</span>
+        <span className="tool-dot" />
+        <span className="tool-summary">
+          {summarizeArgs(tool.args) || (tool.output ? String(tool.output).split(/\r?\n/)[0] : "")}
+        </span>
+        {status ? (
+          <span className={`badge ${tool.status === "failed" ? "err" : "warn"}`}>{status}</span>
+        ) : null}
+      </summary>
+      <div className="tool-body">
+        {tool.args ? (
+          <div>
+            <div className="tool-label">{tool.callId ? `参数 · ${tool.callId}` : "参数"}</div>
+            <pre>{tool.args}</pre>
+          </div>
+        ) : null}
+        {tool.output !== undefined ? (
+          <div>
+            <div className="tool-label">结果</div>
+            <pre>{shownOutput}</pre>
+            {outputTooLong ? (
+              <button className="btn small ghost md-more" onClick={() => setShowAllOutput((v) => !v)}>
+                {showAllOutput ? "收起结果" : "展开全部结果"}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </details>
+  );
+});
+
+const MD_RENDER_MAX = 6000;
+
+async function handleMarkdownClick(e: ReactMouseEvent<HTMLDivElement>) {
+  const target = e.target as HTMLElement | null;
+  const btn = target?.closest?.("[data-copy-code]") as HTMLButtonElement | null;
+  if (!btn) {
+    // Expanding a turn-summary near the bottom would grow below the fold;
+    // bring the opened card into view once the toggle lands.
+    const summary = target?.closest?.(
+      ".turn-summary > summary, .turn-group > summary",
+    ) as HTMLElement | null;
+    if (summary) {
+      const details = summary.parentElement;
+      window.setTimeout(() => {
+        if (details instanceof HTMLDetailsElement && details.open) {
+          details.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        }
+      }, 60);
+    }
+    return;
+  }
+  const block = btn.closest(".chat-code-block");
+  const code = block?.querySelector("pre code")?.textContent ?? "";
+  if (!code) return;
+  const ok = await copyTextToClipboard(code);
+  btn.textContent = ok ? "已复制" : "复制失败";
+  btn.classList.toggle("copied", ok);
+  window.setTimeout(() => {
+    btn.textContent = "复制代码";
+    btn.classList.remove("copied");
+  }, 1600);
+}
+
+const MarkdownBody = memo(function MarkdownBody({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const tooLong = text.length > MD_RENDER_MAX;
+  const visible = tooLong && !expanded ? text.slice(0, MD_RENDER_MAX) : text;
+  const html = useMemo(() => renderMarkdown(visible), [visible]);
+  return (
+    <>
+      <div
+        className="md-body"
+        onClick={handleMarkdownClick}
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+      {tooLong ? (
+        <button className="btn small ghost md-more" onClick={() => setExpanded((v) => !v)}>
+          {expanded ? "收起" : `展开全部（共 ${text.length} 字）`}
+        </button>
+      ) : null}
+    </>
+  );
+});
+
+const MessageItemView = memo(function MessageItemView({
+  item,
+  streaming,
+}: {
+  item: ChatItem;
+  streaming: boolean;
+}) {
+  if (item.kind === "user") {
+    return (
+      <div className="msg-user-row">
+        {item.attachments?.length ? (
+          <div className="msg-user-attachments">
+            {item.attachments.map((att, idx) => (
+              <span className="attachment-chip" key={idx}>
+                <span className="name">{att.name || att.type}</span>
+              </span>
+            ))}
+          </div>
+        ) : null}
+        {item.text ? <div className="msg-user-bubble">{item.text}</div> : null}
+      </div>
+    );
+  }
+  if (item.kind === "tool") return <ToolBlock tool={item} />;
+  const showThinking =
+    item.status === "in_progress" && !item.text.trim() && !item.reasoning.trim();
+  return (
+    <div className="msg-assistant">
+      {item.reasoning.trim() ? (
+        <details className="think" open={streaming && item.status === "in_progress" && !item.text.trim()}>
+          <summary>思考过程</summary>
+          <div>{item.reasoning}</div>
+        </details>
+      ) : null}
+      {item.text.trim() ? <MarkdownBody text={item.text} /> : null}
+      {item.status === "failed" ? <div className="badge err">生成失败</div> : null}
+      {item.status === "cancelled" ? <div className="badge">已停止</div> : null}
+      {showThinking ? <div className="muted" style={{ fontSize: 12.5 }}>正在思考…</div> : null}
+    </div>
+  );
+});
+
+function formatDurationMs(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  const parts: string[] = [];
+  if (h > 0) parts.push(`${h} 小时`);
+  if (m > 0) parts.push(`${m} 分`);
+  if (sec > 0 || parts.length === 0) parts.push(`${sec} 秒`);
+  return parts.join(" ");
+}
+
+const TurnProcessGroup = memo(function TurnProcessGroup({
+  items,
+  finished,
+  durationMs,
+}: {
+  items: ChatItem[];
+  finished: boolean;
+  durationMs?: number;
+}) {
+  const toolCount = items.filter((it) => it.kind === "tool").length;
+  const thinkCount = items.filter(
+    (it) => it.kind === "assistant" && (it.reasoning.trim().length > 0 || !it.text.trim()),
+  ).length;
+  const counts: string[] = [];
+  if (thinkCount > 0) counts.push(`思考 ${thinkCount} 段`);
+  if (toolCount > 0) counts.push(`工具调用 ${toolCount} 次`);
+  const hasDuration = !!durationMs && durationMs >= 1000;
+  const summaryText = finished
+    ? hasDuration
+      ? `已完成，用时 ${formatDurationMs(durationMs!)}`
+      : counts.length
+        ? `已完成 · ${counts.join(" · ")}`
+        : "已完成"
+    : counts.length
+      ? counts.join(" · ")
+      : "处理过程";
+  return (
+    <details className="process-group turn-group" title={counts.join(" · ") || undefined}>
+      <summary>
+        <span className="tg-status">{summaryText}</span>
+        <span className="tg-spacer" />
+        <span className="chev">
+          <IconChevronRight size={14} />
+        </span>
+      </summary>
+      <div className="process-body">
+        {items.map((item, idx) => {
+          if (item.kind === "assistant") {
+            return (
+              <div className="process-reason" key={`${item.kind}:${item.id}:${idx}`}>
+                {item.reasoning.trim() ? (
+                  <>
+                    <div className="tool-label">思考过程</div>
+                    <div className="process-reason-text">{item.reasoning}</div>
+                  </>
+                ) : null}
+                {item.text.trim() ? (
+                  <div className="process-msg">
+                    <MarkdownBody text={item.text} />
+                  </div>
+                ) : null}
+              </div>
+            );
+          }
+          return (
+            <MessageItemView
+              key={`${item.kind}:${item.id}:${idx}`}
+              item={item}
+              streaming={false}
+            />
+          );
+        })}
+      </div>
+    </details>
+  );
+});
+
+/**
+ * Collapse a finished turn's process (thinking / tool calls / intermediate
+ * progress notes) into one "已完成，用时 …" row, keeping only the final answer
+ * visible — matching the ccweb transcript layout.
+ */
+function renderTranscript(items: ChatItem[], streaming: boolean) {
+  let lastUserIndex = -1;
+  items.forEach((it, i) => {
+    if (it.kind === "user") lastUserIndex = i;
+  });
+  const out: React.ReactNode[] = [];
+  let i = 0;
+  while (i < items.length) {
+    const item = items[i];
+    if (item.kind === "user") {
+      out.push(
+        <MessageItemView key={`${item.kind}:${item.id}`} item={item} streaming={streaming} />,
+      );
+      i += 1;
+      continue;
+    }
+    // One turn = every non-user item up to the next user message.
+    let j = i;
+    const turn: ChatItem[] = [];
+    while (j < items.length && items[j].kind !== "user") {
+      turn.push(items[j]);
+      j += 1;
+    }
+    const live = streaming && i > lastUserIndex;
+    if (live) {
+      // While a reply is streaming, keep the current turn's process visible
+      // so thinking / tool calls appear in real time.
+      turn.forEach((it, k) => {
+        out.push(
+          <MessageItemView
+            key={`${it.kind}:${it.id}:${k}`}
+            item={it}
+            streaming={streaming}
+          />,
+        );
+      });
+      i = j;
+      continue;
+    }
+    // The final answer is the last assistant message with visible text.
+    let finalIdx = -1;
+    for (let k = turn.length - 1; k >= 0; k -= 1) {
+      const it = turn[k];
+      if (it.kind === "assistant" && it.text.trim()) {
+        finalIdx = k;
+        break;
+      }
+    }
+    const finalItem = finalIdx >= 0 ? turn[finalIdx] : null;
+    const processItems = turn.filter((_, k) => k !== finalIdx);
+    if (processItems.length) {
+      const userBefore = i > 0 && items[i - 1].kind === "user" ? items[i - 1] : null;
+      const firstTs = processItems.find((it) => it.ts)?.ts;
+      const lastTs = [...processItems].reverse().find((it) => it.ts)?.ts;
+      const startTs = userBefore?.ts ?? firstTs;
+      const endTs = finalItem?.ts ?? lastTs ?? startTs;
+      const durationMs =
+        startTs && endTs && endTs > startTs ? endTs - startTs : undefined;
+      out.push(
+        <TurnProcessGroup
+          key={`turn:${turn[0].id}:${turn.length}`}
+          items={processItems}
+          finished={!!finalItem}
+          durationMs={durationMs}
+        />,
+      );
+    }
+    if (finalItem) {
+      out.push(
+        <MessageItemView
+          key={`${finalItem.kind}:${finalItem.id}`}
+          item={finalItem}
+          streaming={false}
+        />,
+      );
+    }
+    i = j;
+  }
+  return out;
+}
+
+export function ChatPage(props: ChatPageProps) {
+  const { agentId, agent, agents = [], onAgentChange, chat, onChatCreated, onRefreshChats, rightOpen, onToggleRight } = props;
+
+  const [projection, setProjection] = useState<ChatProjection>(emptyProjection);
+  const [streaming, setStreaming] = useState(false);
+  const [streamingElapsed, setStreamingElapsed] = useState(0);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [approvals, setApprovals] = useState<PendingApproval[]>([]);
+  const [input, setInput] = useState("");
+  const [attachments, setAttachments] = useState<UploadedAttachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [commands, setCommands] = useState<CommandInfo[]>([]);
+  const [commandsLoaded, setCommandsLoaded] = useState(false);
+  const [lastTurnId, setLastTurnId] = useState<string | null>(null);
+  const [providers, setProviders] = useState<ModelProvider[]>([]);
+  const [activeModel, setActiveModel] = useState<{ provider_id: string; model: string } | null>(null);
+  const [sessionModel, setSessionModel] = useState<{ provider_id: string; model: string; model_name?: string } | null>(null);
+  const [pendingModel, setPendingModel] = useState<{ provider_id: string; model: string } | null>(null);
+  const pendingModelRef = useRef<{ provider_id: string; model: string } | null>(null);
+  const [modelBusy, setModelBusy] = useState(false);
+  const [approvalDefault, setApprovalDefault] = useState<string>("AUTO");
+  const [approvalLevel, setApprovalLevel] = useState<string | null>(null);
+  const [decisionModelConfigured, setDecisionModelConfigured] = useState(false);
+  const [thinkingView, setThinkingView] = useState<ThinkingView | null>(null);
+  const [pendingThinking, setPendingThinking] = useState<ThinkingPreference | null>(null);
+  const pendingThinkingRef = useRef<ThinkingPreference | null>(null);
+  const [thinkingBusy, setThinkingBusy] = useState(false);
+  const [budgetInput, setBudgetInput] = useState<number>(0);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const pickerRef = useRef<HTMLDivElement | null>(null);
+  const [historyCursor, setHistoryCursor] = useState<string | null>(null);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState<string | null>(null);
+
+  const foldRef = useRef<StreamFoldState>(createStreamFold(emptyProjection()));
+  const abortRef = useRef<AbortController | null>(null);
+  const streamingRef = useRef(false);
+  const activeStreamChatRef = useRef<string | null>(null);
+  const chatRef = useRef<ChatSpec | null>(chat);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const stickRef = useRef(true);
+  const latestProjRef = useRef<ChatProjection>(emptyProjection());
+  const flushTimerRef = useRef<number | null>(null);
+  const lastFlushRef = useRef(0);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  chatRef.current = chat;
+
+  const flushNow = useCallback(() => {
+    if (flushTimerRef.current !== null) {
+      if (typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(flushTimerRef.current);
+      }
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    const next = snapshot(foldRef.current, latestProjRef.current);
+    latestProjRef.current = next;
+    lastFlushRef.current = performance.now();
+    setProjection(next);
+  }, []);
+
+  /** Coalesce rapid SSE token frames into at most ~20 UI updates/second. */
+  const scheduleFlush = useCallback(() => {
+    if (flushTimerRef.current !== null) return;
+    const wait = Math.max(0, 50 - (performance.now() - lastFlushRef.current));
+    if (wait <= 0) {
+      flushTimerRef.current = requestAnimationFrame(() => {
+        flushTimerRef.current = null;
+        flushNow();
+      });
+    } else {
+      flushTimerRef.current = window.setTimeout(() => {
+        flushTimerRef.current = null;
+        flushNow();
+      }, wait);
+    }
+  }, [flushNow]);
+
+  const scrollToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, []);
+
+  // Live elapsed counter shown while waiting for / receiving a response.
+  useEffect(() => {
+    if (!streaming) {
+      setStreamingElapsed(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setStreamingElapsed(0);
+    const timer = window.setInterval(() => {
+      setStreamingElapsed(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [streaming]);
+
+  useEffect(() => {
+    if (stickRef.current) scrollToBottom();
+  }, [projection.items, streaming, scrollToBottom]);
+
+  useEffect(() => {
+    // A newly created chat already has a live stream running (handleSend
+    // created it and started the request); do not reset its fold here.
+    if (streamingRef.current && activeStreamChatRef.current === chat?.id) return;
+    stickRef.current = true;
+    setError(null);
+    setAttachments([]);
+    setInput("");
+    const ctrl = abortRef.current;
+    if (ctrl) ctrl.abort();
+    abortRef.current = null;
+    streamingRef.current = false;
+
+    if (!chat) {
+      foldRef.current = createStreamFold(emptyProjection());
+      latestProjRef.current = emptyProjection();
+      setProjection(emptyProjection());
+      setStreaming(false);
+      setApprovals([]);
+      setLoadingHistory(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingHistory(true);
+    setApprovals([]);
+    (async () => {
+      try {
+        const cached = historyCache.get(chat.id);
+        if (cached && Date.now() - cached.ts < HISTORY_CACHE_TTL) {
+          const history = cached.history;
+          if (cancelled) return;
+          const proj = projectHistory(history.messages || []);
+          if (history.context_state?.usage) {
+            proj.usage = (history.context_state.usage.usage as Record<string, unknown>) || null;
+            proj.contextUsage =
+              (history.context_state.usage.context_usage as Record<string, unknown>) || null;
+          }
+          foldRef.current = createStreamFold(proj);
+          latestProjRef.current = proj;
+          setProjection(proj);
+          setLoadingHistory(false);
+          setHistoryCursor(history.history?.next_before || null);
+          setHistoryHasMore(!!history.history?.has_more);
+          void refreshApprovals(chat);
+          return;
+        }
+        const history = await qp.getChat(chat.id);
+        historyCache.set(chat.id, { ts: Date.now(), history });
+        if (cancelled) return;
+        const proj = projectHistory(history.messages || []);
+        setHistoryCursor(history.history?.next_before || null);
+        setHistoryHasMore(!!history.history?.has_more);
+        setOlderError(null);
+        // Remember the newest forkable turn boundary carried in message metadata.
+        let turn: string | null = null;
+        for (const msg of history.messages || []) {
+          const meta = (msg as any)?.metadata;
+          const pos = meta?.qwenpaw_transcript_position;
+          if (pos && typeof pos.turn_id === "string") turn = pos.turn_id;
+          if (typeof (msg as any)?.turn_id === "string") turn = (msg as any).turn_id;
+        }
+        setLastTurnId(turn);
+        if (history.context_state?.usage) {
+          proj.usage = (history.context_state.usage.usage as Record<string, unknown>) || null;
+          proj.contextUsage =
+            (history.context_state.usage.context_usage as Record<string, unknown>) || null;
+        }
+        foldRef.current = createStreamFold(proj);
+        latestProjRef.current = proj;
+        setProjection(proj);
+        setLoadingHistory(false);
+        if (history.status === "running" || chat.status === "running") {
+          void runStream(chat, null, null);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setLoadingHistory(false);
+        setError((err as Error).message || "加载会话失败");
+      }
+    })();
+    void refreshApprovals(chat);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat?.id, agentId]);
+
+  useEffect(() => {
+    return () => {
+      if (flushTimerRef.current !== null) {
+        if (typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(flushTimerRef.current);
+        }
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Poll approvals while a run is active.
+  useEffect(() => {
+    if (!streaming || !chat) return;
+    const timer = window.setInterval(() => void refreshApprovals(chat), 3000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [streaming, chat?.id, chat?.session_id]);
+
+  // Providers catalogue + global approval default (loaded once per agent).
+  useEffect(() => {
+    qp.listModels()
+      .then((list) => setProviders(Array.isArray(list) ? list : []))
+      .catch(() => setProviders([]));
+    qp.runningConfig()
+      .then((cfg) => setApprovalDefault(normalizeApproval((cfg as any)?.approval_level)))
+      .catch(() => setApprovalDefault("AUTO"));
+  }, [agentId]);
+
+  // Session model & approval mode follow the active chat.
+  useEffect(() => {
+    let cancelled = false;
+    // A brand-new chat is streaming right now: keep its pending model/approval
+    // instead of overwriting them with the server's pre-turn defaults.
+    if (streamingRef.current && activeStreamChatRef.current === chat?.id) return;
+    if (chat?.id) {
+      setPendingModel(null);
+      pendingModelRef.current = null;
+      // Migrate a pre-chat approval override onto the newly created chat id.
+      try {
+        const pendingApproval = sessionStorage.getItem("qp-pending-approval");
+        if (pendingApproval && APPROVAL_VALUES.has(pendingApproval)) {
+          localStorage.setItem(`approval_level-${chat.id}`, pendingApproval);
+          sessionStorage.removeItem("qp-pending-approval");
+        }
+        const saved = localStorage.getItem(`approval_level-${chat.id}`);
+        setApprovalLevel(saved && APPROVAL_VALUES.has(saved) ? saved : null);
+      } catch {
+        setApprovalLevel(null);
+      }
+      qp.getSessionThinking(chat.id)
+        .then((view) => {
+          if (cancelled) return;
+          setDecisionModelConfigured(view.decision_model_configured === true);
+          setThinkingView(view);
+          setPendingThinking(null);
+          pendingThinkingRef.current = null;
+          if (view.provider_id && view.model) {
+            setSessionModel({
+              provider_id: String(view.provider_id),
+              model: String(view.model),
+              model_name: view.model_name ? String(view.model_name) : undefined,
+            });
+          } else {
+            setSessionModel(null);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setSessionModel(null);
+        });
+    } else {
+      setSessionModel(null);
+      setPendingModel(null);
+      pendingModelRef.current = null;
+      try {
+        const savedDraft = sessionStorage.getItem("qp-pending-approval");
+        setApprovalLevel(savedDraft && APPROVAL_VALUES.has(savedDraft) ? savedDraft : null);
+      } catch {
+        setApprovalLevel(null);
+      }
+      qp.getActiveModels()
+        .then((res) => {
+          if (cancelled) return;
+          if (res?.active_llm?.provider_id && res?.active_llm?.model) {
+            setActiveModel({
+              provider_id: String(res.active_llm.provider_id),
+              model: String(res.active_llm.model),
+            });
+          } else {
+            setActiveModel(null);
+          }
+          const decision = (res as any)?.default_models?.decision;
+          setDecisionModelConfigured(!!decision);
+        })
+        .catch(() => {
+          if (!cancelled) setActiveModel(null);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [chat?.id, agentId]);
+
+  // Thinking control defaults for an unsaved chat (tracks the chosen model).
+  useEffect(() => {
+    if (chat?.id) return;
+    let cancelled = false;
+    const m = pendingModel || activeModel;
+    qp.thinkingDefault(m ? { provider_id: m.provider_id, model: m.model } : {})
+      .then((view) => {
+        if (cancelled) return;
+        setThinkingView(view);
+        setDecisionModelConfigured(view.decision_model_configured === true);
+        setPendingThinking(null);
+        pendingThinkingRef.current = null;
+      })
+      .catch(() => {
+        if (!cancelled) setThinkingView(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    chat?.id,
+    agentId,
+    pendingModel?.provider_id,
+    pendingModel?.model,
+    activeModel?.provider_id,
+    activeModel?.model,
+  ]);
+
+  // Keep the budget input in sync with the active thinking view.
+  useEffect(() => {
+    const ctrl = thinkingView?.control;
+    const pref = pendingThinking || thinkingView?.value;
+    const b = pref?.budget_tokens ?? ctrl?.budget_default ?? ctrl?.budget_min ?? 1024;
+    setBudgetInput(Number(b));
+  }, [thinkingView, pendingThinking]);
+
+  const effectiveApproval = approvalLevel || approvalDefault;
+  const effectiveApprovalRef = useRef(effectiveApproval);
+  effectiveApprovalRef.current = effectiveApproval;
+
+  const modelOptions = useMemo(() => {
+    return providers
+      .filter((p) => p.enabled !== false)
+      .map((p) => {
+        const map = new Map<string, string>();
+        for (const m of [...((p.models as any[]) || []), ...((p.extra_models as any[]) || [])]) {
+          if (!m || !m.id) continue;
+          const type = String(m.model_type || "chat");
+          if (type === "embedding" || type === "image" || type === "audio" || type === "video") continue;
+          map.set(String(m.id), String(m.name || m.id));
+        }
+        return { id: p.id, name: String(p.name || p.id), models: [...map.entries()] };
+      })
+      .filter((p) => p.models.length > 0);
+  }, [providers]);
+
+  const currentModel = sessionModel || pendingModel || activeModel;
+  const currentModelValue =
+    currentModel && currentModel.provider_id && currentModel.model
+      ? `${currentModel.provider_id}::${currentModel.model}`
+      : "";
+
+  // Include the current model in the list even when its provider is temporarily absent.
+  const modelOptionsWithCurrent = useMemo(() => {
+    if (!currentModel || !currentModel.provider_id || !currentModel.model) return modelOptions;
+    const exists = modelOptions.some(
+      (p) =>
+        p.id === currentModel.provider_id &&
+        p.models.some(([id]) => id === currentModel.model),
+    );
+    if (exists) return modelOptions;
+    const label = `${currentModel.provider_id} · ${(currentModel as any).model_name || currentModel.model}`;
+    return [...modelOptions, { id: currentModel.provider_id, name: "当前模型", models: [[currentModel.model, label]] }];
+  }, [modelOptions, currentModel]);
+
+  async function handleModelChange(value: string) {
+    if (value === currentModelValue) {
+      setPickerOpen(false);
+      return;
+    }
+    setModelBusy(true);
+    setError(null);
+    try {
+      if (!value) {
+        if (chat) {
+          const view = await qp.setSessionModel(chat.id, null);
+          if (view.provider_id && view.model) {
+            setSessionModel({ provider_id: String(view.provider_id), model: String(view.model), model_name: view.model_name ? String(view.model_name) : undefined });
+          } else {
+            setSessionModel(null);
+          }
+          if (view.control) {
+            setThinkingView(view);
+            setPendingThinking(null);
+            pendingThinkingRef.current = null;
+          }
+        } else {
+          setPendingModel(null);
+          pendingModelRef.current = null;
+        }
+        setPickerOpen(false);
+        return;
+      }
+      const [providerId, ...rest] = value.split("::");
+      const modelId = rest.join("::");
+      if (!providerId || !modelId) return;
+      if (chat) {
+        const view = await qp.setSessionModel(chat.id, { provider_id: providerId, model: modelId });
+        if (view.provider_id && view.model) {
+          setSessionModel({ provider_id: String(view.provider_id), model: String(view.model), model_name: view.model_name ? String(view.model_name) : undefined });
+        } else {
+          setSessionModel({ provider_id: providerId, model: modelId });
+        }
+        if (view.control) {
+          setThinkingView(view);
+          setPendingThinking(null);
+          pendingThinkingRef.current = null;
+        }
+      } else {
+        const next = { provider_id: providerId, model: modelId };
+        setPendingModel(next);
+        pendingModelRef.current = next;
+      }
+      setPickerOpen(false);
+    } catch (err) {
+      setError(`切换模型失败：${(err as Error).message}`);
+    } finally {
+      setModelBusy(false);
+    }
+  }
+
+  function handleApprovalChange(value: string) {
+    if (!APPROVAL_VALUES.has(value)) return;
+    if (value === "JEV" && !decisionModelConfigured) return;
+    setApprovalLevel(value);
+    try {
+      if (chat?.id) localStorage.setItem(`approval_level-${chat.id}`, value);
+      else sessionStorage.setItem("qp-pending-approval", value);
+    } catch {
+      /* ignore storage failures */
+    }
+  }
+
+  const thinkingControl = thinkingView?.control;
+  const thinkingPref: ThinkingPreference =
+    pendingThinking || thinkingView?.value || { level: "inherit" };
+  const thinkingKind = thinkingControl?.kind || "unknown";
+  const isBudgetThinking = thinkingKind === "budget";
+  const thinkingSupportsOff = !!thinkingControl?.supports_off;
+  const thinkingLevels: string[] = isBudgetThinking
+    ? ["inherit", ...(thinkingSupportsOff ? ["off"] : []), "budget"]
+    : ["inherit", ...(thinkingSupportsOff ? ["off"] : []), ...((thinkingControl?.efforts as string[]) || [])];
+  const thinkingCurrent = thinkingLevels.includes(thinkingPref.level || "inherit")
+    ? thinkingPref.level || "inherit"
+    : "inherit";
+  const thinkingAvailable = !!thinkingControl && thinkingKind !== "unsupported" && thinkingKind !== "unknown" && thinkingLevels.length > 1;
+
+  function commitThinking(pref: ThinkingPreference) {
+    if (chat?.id) {
+      setThinkingBusy(true);
+      setError(null);
+      qp.setSessionThinking(chat.id, pref)
+        .then((view) => {
+          setThinkingView(view);
+          setPendingThinking(null);
+          pendingThinkingRef.current = null;
+        })
+        .catch((err) => setError(`切换思考强度失败：${(err as Error).message}`))
+        .finally(() => setThinkingBusy(false));
+    } else {
+      setPendingThinking(pref);
+      pendingThinkingRef.current = pref;
+    }
+  }
+
+  function handleThinkingSelect(next: string) {
+    if (next !== "budget") setPickerOpen(false);
+    if (next === "inherit") commitThinking({ level: "inherit", budget_tokens: null });
+    else if (next === "off") commitThinking({ level: "off", budget_tokens: null });
+    else if (next === "budget") {
+      const ctrl = thinkingControl;
+      const low = ctrl?.budget_min ?? 1;
+      const high = ctrl?.budget_max ?? Math.max(low, 1024);
+      const val = Math.min(high, Math.max(low, Math.round(budgetInput || ctrl?.budget_default || low)));
+      setBudgetInput(val);
+      commitThinking({ level: "budget", budget_tokens: val });
+    } else commitThinking({ level: next, budget_tokens: null });
+  }
+
+  function commitBudgetInput() {
+    if (!isBudgetThinking) return;
+    const ctrl = thinkingControl;
+    const low = ctrl?.budget_min ?? 1;
+    const high = ctrl?.budget_max ?? Math.max(low, 1024);
+    const val = Math.min(high, Math.max(low, Math.round(Number(budgetInput) || low)));
+    setBudgetInput(val);
+    commitThinking({ level: "budget", budget_tokens: val });
+    setPickerOpen(false);
+  }
+
+  const THINKING_LABELS: Record<string, string> = {
+    inherit: "默认",
+    off: "关闭",
+    minimal: "最低",
+    low: "低",
+    medium: "中",
+    high: "高",
+    xhigh: "很高",
+    max: "最高",
+    budget: "自定义",
+  };
+
+  function formatEffectiveThinking(view: ThinkingView | null): string {
+    const eff = view?.effective;
+    if (!eff) return "";
+    const kind = view?.control?.kind;
+    if (eff.level === "inherit" || !eff.level) {
+      if (kind === "budget" && eff.budget_tokens) {
+        const k = eff.budget_tokens >= 1024 ? `${Math.round(eff.budget_tokens / 1024)}K` : String(eff.budget_tokens);
+        return ` ${k}`;
+      }
+      return "";
+    }
+    if (eff.level === "budget") {
+      const b = eff.budget_tokens ?? view?.control?.budget_default ?? 0;
+      const k = b >= 1024 ? `${Math.round(b / 1024)}K` : String(b);
+      return ` ${k}`;
+    }
+    return `（${THINKING_LABELS[eff.level] || eff.level}）`;
+  }
+
+  async function refreshApprovals(current: ChatSpec | null) {
+    if (!current) return;
+    try {
+      const res = await qp.approvalList();
+      const all = res.pending_approvals || [];
+      const mine = all.filter(
+        (a) =>
+          a.session_id === current.session_id ||
+          a.root_session_id === current.session_id ||
+          a.session_id === current.id,
+      );
+      setApprovals(mine);
+    } catch {
+      /* approvals endpoint is optional */
+    }
+  }
+
+  async function handleApproval(action: "approve" | "deny", approval: PendingApproval) {
+    try {
+      await qp.approvalAction(action, approval.request_id, approval.session_id);
+      if (chat) await refreshApprovals(chat);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function runStream(
+    target: ChatSpec,
+    content: unknown[] | null,
+    userText: string | null,
+    userAttachments?: UserAttachment[],
+  ) {
+    const fold = foldRef.current;
+    if (userText !== null) {
+      appendUserMessage(fold, userText, userAttachments);
+    }
+    flushNow();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    streamingRef.current = true;
+    activeStreamChatRef.current = target.id;
+    setStreaming(true);
+    setError(null);
+    stickRef.current = true;
+    const requestContext: Record<string, unknown> = {};
+    if (effectiveApprovalRef.current) {
+      requestContext.approval_level = effectiveApprovalRef.current;
+    }
+    const modelAtSend = pendingModelRef.current;
+    if (modelAtSend) {
+      requestContext.session_model = modelAtSend;
+    }
+    const thinkingAtSend = pendingThinkingRef.current;
+    if (thinkingAtSend && thinkingAtSend.level && thinkingAtSend.level !== "inherit") {
+      requestContext.session_thinking = thinkingAtSend;
+    }
+    const body: Record<string, unknown> = {
+      input: content ? [{ role: "user", content }] : [],
+      user_id: "default",
+      channel: "console",
+      stream: true,
+      session_id: target.session_id,
+      expected_chat_id: target.id,
+      ...(Object.keys(requestContext).length ? { request_context: requestContext } : {}),
+    };
+    const onEvent = (ev: any) => {
+      applyStreamEvent(fold, ev);
+      // fold.error may be set by an error frame
+      scheduleFlush();
+    };
+    try {
+      if (content) await qp.sendChat(body, controller.signal, onEvent);
+      else await qp.reconnectChat(body, controller.signal, onEvent);
+      // Network stream ended before a terminal response: try resuming the run.
+      if (!fold.finished && !controller.signal.aborted) {
+        for (let attempt = 0; attempt < 2 && !fold.finished; attempt += 1) {
+          await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+          if (controller.signal.aborted) break;
+          try {
+            await qp.reconnectChat(body, controller.signal, onEvent);
+          } catch {
+            /* keep trying until attempts exhausted */
+          }
+        }
+      }
+    } catch (err) {
+      const e = err as Error & { status?: number };
+      if (e.name === "AbortError") {
+        fold.error = fold.error || "已停止";
+      } else {
+        // Retry transient drops while the run is still active server-side.
+        const transient = !e.status || e.status >= 500;
+        let resumed = false;
+        if (transient && !controller.signal.aborted) {
+          for (let attempt = 0; attempt < 2 && !fold.finished; attempt += 1) {
+            await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+            if (controller.signal.aborted) break;
+            try {
+              await qp.reconnectChat(body, controller.signal, onEvent);
+              resumed = true;
+              break;
+            } catch {
+              /* fall through */
+            }
+          }
+        }
+        if (!resumed && !fold.finished) {
+          fold.error = e.message || "发送失败";
+          setError(e.message || "发送失败");
+        }
+      }
+    } finally {
+      flushNow();
+      historyCache.delete(target.id);
+      if (pendingModelRef.current) {
+        setSessionModel({ ...pendingModelRef.current });
+        setPendingModel(null);
+        pendingModelRef.current = null;
+      }
+      setPendingThinking(null);
+      pendingThinkingRef.current = null;
+      streamingRef.current = false;
+      // Persist a pre-chat approval override under the new chat id.
+      try {
+        const pendingApproval = sessionStorage.getItem("qp-pending-approval");
+        if (pendingApproval && APPROVAL_VALUES.has(pendingApproval)) {
+          localStorage.setItem(`approval_level-${target.id}`, pendingApproval);
+          sessionStorage.removeItem("qp-pending-approval");
+        }
+      } catch {
+        /* ignore storage failures */
+      }
+      // Reconcile the selector with the server's persisted session model.
+      if (target?.id) {
+        const targetId = target.id;
+        qp.getSessionThinking(targetId)
+          .then((view) => {
+            if (streamingRef.current) return;
+            if (view.provider_id && view.model) {
+              setSessionModel({
+                provider_id: String(view.provider_id),
+                model: String(view.model),
+                model_name: view.model_name ? String(view.model_name) : undefined,
+              });
+            } else {
+              setSessionModel(null);
+            }
+            setDecisionModelConfigured(view.decision_model_configured === true);
+            setThinkingView(view);
+          })
+          .catch(() => undefined);
+      }
+      abortRef.current = null;
+      activeStreamChatRef.current = null;
+      setStreaming(false);
+      onRefreshChats();
+    }
+  }
+
+  async function handleSend() {
+    const text = input.trim();
+    if (!text || streaming || uploading) return;
+    const content: unknown[] = [];
+    if (text) content.push({ type: "text", text });
+    const displayAttachments: UserAttachment[] = [];
+    for (const att of attachments) {
+      if (att.mime.startsWith("image/")) {
+        content.push({ type: "image", image_url: att.stored });
+        displayAttachments.push({ type: "image", url: att.stored, name: att.name });
+      } else {
+        content.push({ type: "file", file_url: att.stored, file_name: att.name });
+        displayAttachments.push({ type: "file", url: att.stored, name: att.name });
+      }
+    }
+    setInput("");
+    setAttachments([]);
+    if (textareaRef.current) textareaRef.current.style.height = "";
+
+    let target = chat;
+    if (!target) {
+      try {
+        const sessionId = `console:default:${uid()}`;
+        const created = await qp.createChat({
+          session_id: sessionId,
+          user_id: "default",
+          name: text.slice(0, 40) || "新会话",
+        });
+        target = created;
+        foldRef.current = createStreamFold(emptyProjection());
+        streamingRef.current = true; // guard the chatId effect against resetting the fold
+        onChatCreated(created);
+      } catch (err) {
+        setError((err as Error).message || "创建会话失败");
+        setInput(text);
+        return;
+      }
+    }
+    await runStream(target, content, text, displayAttachments);
+  }
+
+  async function handleStop() {
+    if (!chat) return;
+    try {
+      await qp.stopChat(chat.id);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function handleFiles(e: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (!files.length) return;
+    setUploading(true);
+    try {
+      for (const file of files) {
+        try {
+          const res = await qp.upload(file);
+          const stored = res.stored_name || res.url || res.file_name || file.name;
+          setAttachments((prev) => [
+            ...prev,
+            {
+              id: uid(),
+              name: file.name,
+              mime: file.type || "application/octet-stream",
+              stored,
+              previewUrl: file.type.startsWith("image/")
+                ? URL.createObjectURL(file)
+                : undefined,
+            },
+          ]);
+        } catch (err) {
+          setError(`上传 ${file.name} 失败：${(err as Error).message}`);
+        }
+      }
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void handleSend();
+    }
+  }
+
+  function handleInputChange(value: string) {
+    setInput(value);
+    const el = textareaRef.current;
+    if (el) {
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    }
+    if (value.startsWith("/") && !value.includes(" ") && !commandsLoaded) {
+      setCommandsLoaded(true);
+      qp.availableCommands()
+        .then((list) => setCommands(list))
+        .catch(() => setCommands([]));
+    }
+  }
+
+  const commandMatches = useMemo(() => {
+    if (!input.startsWith("/") || input.includes(" ")) return [];
+    const prefix = input.slice(1).toLowerCase();
+    return commands
+      .filter((c) => c.name.toLowerCase().startsWith(prefix))
+      .slice(0, 12);
+  }, [input, commands]);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        setPickerOpen(false);
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setPickerOpen(false);
+    };
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pickerOpen]);
+
+  const currentModelName = (() => {
+    if (!currentModel) return "默认模型";
+    for (const p of modelOptionsWithCurrent) {
+      if (p.id !== currentModel.provider_id) continue;
+      const hit = p.models.find(([id]) => id === currentModel.model);
+      if (hit) return hit[1];
+    }
+    return (currentModel as any)?.model_name || currentModel.model || "默认模型";
+  })();
+
+  function thinkingOptionLabel(lv: string): string {
+    if (lv === "inherit") return `默认${formatEffectiveThinking(thinkingView)}`;
+    if (lv === "budget") return "自定义预算";
+    if (lv === "off") return "关闭";
+    return THINKING_LABELS[lv] || lv;
+  }
+
+  const thinkingSummary = !thinkingAvailable
+    ? ""
+    : thinkingCurrent === "inherit"
+      ? "默认思考"
+      : thinkingCurrent === "off"
+        ? "思考关闭"
+        : thinkingCurrent === "budget"
+          ? `思考 ${budgetInput >= 1024 ? `${Math.round(budgetInput / 1024)}K` : budgetInput}`
+          : `思考${THINKING_LABELS[thinkingCurrent] || thinkingCurrent}`;
+
+  const items = projection.items;
+  const isEmpty = items.length === 0 && !loadingHistory;
+  // Live items of the current turn (after the newest user message), used for
+  // the immediate "thinking" placeholder and the composer status line.
+  let lastUserIndex = -1;
+  items.forEach((it, idx) => {
+    if (it.kind === "user") lastUserIndex = idx;
+  });
+  const liveItems = lastUserIndex >= 0 ? items.slice(lastUserIndex + 1) : [];
+  const hasLiveProcess = liveItems.some((it) => it.kind !== "user");
+  const streamingAnswering = liveItems.some(
+    (it) => it.kind === "assistant" && it.text.trim().length > 0,
+  );
+  const usage = projection.contextUsage as
+    | { estimated_tokens?: number; max_input_length?: number; context_usage_ratio?: number }
+    | null;
+
+  async function loadOlderMessages() {
+    if (!chat || !historyCursor || loadingOlder) return;
+    setLoadingOlder(true);
+    setOlderError(null);
+    try {
+      let cursor: string | null = historyCursor;
+      let hasMore = true;
+      const fold = foldRef.current;
+      const existing = new Set(fold.items.map((it) => `${it.kind}:${it.id}`));
+      let collected: ChatItem[] = [];
+      let meaningful = 0;
+      let pages = 0;
+      // One backend page is capped (≈40 blocks) and can be tool-heavy; keep
+      // paging until we surface a few conversation turns (or 4 pages max).
+      while (cursor && hasMore && pages < 4 && meaningful < 4) {
+        const page = await qp.getChatMessages(chat.id, {
+          before: cursor,
+          limit: 100,
+        });
+        pages += 1;
+        const olderProj = projectHistory(page.messages || []);
+        const prefix = olderProj.items.filter(
+          (it) => !existing.has(`${it.kind}:${it.id}`),
+        );
+        for (const it of prefix) existing.add(`${it.kind}:${it.id}`);
+        collected = [...prefix, ...collected];
+        meaningful += prefix.filter(
+          (it) => it.kind === "user" || (it.kind === "assistant" && it.text.trim()),
+        ).length;
+        cursor = page.next_before || null;
+        hasMore = !!page.has_more;
+      }
+      if (collected.length) {
+        flushSync(() => {
+          fold.items = [...collected, ...fold.items];
+          setHistoryCursor(cursor);
+          setHistoryHasMore(hasMore && !!cursor);
+          flushNow();
+        });
+        // Older messages are inserted after the "load older" button while the
+        // scroll offset stays put (overflow-anchor: none), so they appear right
+        // below the button the user just clicked. Keep the reader's place.
+      } else {
+        setHistoryCursor(cursor);
+        setHistoryHasMore(hasMore && !!cursor);
+      }
+      historyCache.delete(chat.id);
+    } catch (err) {
+      setOlderError((err as Error).message || "加载更早消息失败");
+    } finally {
+      setLoadingOlder(false);
+    }
+  }
+
+  async function handleForkChat() {
+    if (!chat || !lastTurnId) return;
+    try {
+      const created = await qp.forkChat(chat.id, lastTurnId);
+      onChatCreated(created);
+    } catch (err) {
+      setError((err as Error).message || "分叉失败");
+    }
+  }
+
+  async function handleRenameChat() {
+    if (!chat) return;
+    const name = window.prompt("会话名称", chat.name || "");
+    if (name && name.trim()) {
+      try {
+        await qp.updateChat(chat.id, { name: name.trim() });
+        onRefreshChats();
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    }
+  }
+
+  async function handleArchiveChat() {
+    if (!chat) return;
+    try {
+      await qp.archiveChat(chat.id);
+      onRefreshChats();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  function handleRefreshChat() {
+    if (!chat) return;
+    qp.getChat(chat.id)
+      .then((hist) => {
+        if (streaming) return;
+        const proj = projectHistory(hist.messages || []);
+        foldRef.current = createStreamFold(proj);
+        setProjection(proj);
+        setError(null);
+      })
+      .catch((err) => setError((err as Error).message));
+  }
+
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const headerMenuRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!headerMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (headerMenuRef.current && !headerMenuRef.current.contains(e.target as Node)) {
+        setHeaderMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [headerMenuOpen]);
+
+  const composerNode = (
+    <div className={`composer-wrap ${isEmpty ? "in-hero" : ""}`}>
+      {streaming ? (
+        <div className="composer-status" aria-live="polite">
+          <span className="cs-spark" aria-hidden="true">✦</span>
+          <span>{streamingAnswering ? "正在生成" : "正在思考"}</span>
+          <span className="cs-time">已用 {streamingElapsed}s</span>
+        </div>
+      ) : null}
+      <div className="composer-context">
+        <label className="ctx-pill" title="当前工作区（智能体）">
+          <IconFolder size={14} />
+          <select
+            className="ctx-select"
+            value={agentId}
+            onChange={(e) => onAgentChange?.(e.target.value)}
+          >
+            {agents.length === 0 ? (
+              <option value={agentId}>{agent?.name || agentId || "default"}</option>
+            ) : null}
+            {agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name || a.id}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="ctx-pill" title="工具调用审批模式（当前会话）">
+          <IconShield size={14} />
+          <select
+            className="ctx-select"
+            value={effectiveApproval}
+            onChange={(e) => handleApprovalChange(e.target.value)}
+          >
+            {APPROVAL_LEVELS.map((level) => (
+              <option
+                key={level.value}
+                value={level.value}
+                disabled={level.value === "JEV" && !decisionModelConfigured}
+                title={level.desc}
+              >
+                {level.label}模式
+              </option>
+            ))}
+          </select>
+        </label>
+        {approvalLevel ? (
+          <button
+            className="ctx-reset"
+            title="恢复跟随全局默认审批模式"
+            onClick={() => {
+              setApprovalLevel(null);
+              try {
+                if (chat?.id) localStorage.removeItem(`approval_level-${chat.id}`);
+                else sessionStorage.removeItem("qp-pending-approval");
+              } catch {
+                /* ignore */
+              }
+            }}
+          >
+            默认
+          </button>
+        ) : null}
+      </div>
+
+      <div className="composer-card">
+        {commandMatches.length ? (
+          <div className="command-popup">
+            {commandMatches.map((cmd) => (
+              <button
+                key={cmd.name}
+                className="command-item"
+                onClick={() => {
+                  setInput(`/${cmd.name} `);
+                  textareaRef.current?.focus();
+                }}
+              >
+                <span className="cmd-name">/{cmd.name}</span>
+                <span className="cmd-desc">{commandDescZh(cmd.name, cmd.description)}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {attachments.length ? (
+          <div className="composer-attachments">
+            {attachments.map((att) => (
+              <span className="attachment-chip" key={att.id}>
+                <span className="name">{att.name}</span>
+                <button
+                  title="移除附件"
+                  onClick={() =>
+                    setAttachments((prev) => prev.filter((a) => a.id !== att.id))
+                  }
+                >
+                  <IconX size={13} />
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
+        <textarea
+          ref={textareaRef}
+          className="composer-input"
+          rows={2}
+          placeholder={
+            streaming
+              ? "正在生成回复，可点击右侧停止…"
+              : "输入消息，/ 调用指令"
+          }
+          value={input}
+          onChange={(e) => handleInputChange(e.target.value)}
+          onKeyDown={handleKeyDown}
+        />
+        <div className="composer-row">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            style={{ display: "none" }}
+            onChange={(e) => void handleFiles(e)}
+          />
+          <button
+            className="composer-plus"
+            title="上传附件"
+            disabled={uploading}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <IconPlus size={16} />
+          </button>
+          {uploading ? <span className="composer-hint">上传中…</span> : null}
+          <span className="spacer" />
+          <div className="model-picker" ref={pickerRef}>
+            <button
+              type="button"
+              className="model-picker-btn"
+              title="选择模型与思考强度"
+              disabled={modelBusy || thinkingBusy}
+              onClick={() => setPickerOpen((v) => !v)}
+            >
+              <span className="pick-spark" aria-hidden="true">✦</span>
+              <span className="pick-model">{currentModelName}</span>
+              {thinkingAvailable ? (
+                <>
+                  <span className="pick-dot">·</span>
+                  <span className="pick-think">{thinkingSummary}</span>
+                </>
+              ) : null}
+              {modelBusy || thinkingBusy ? <span className="pick-busy">…</span> : null}
+              <IconChevronDown size={14} />
+            </button>
+            {pickerOpen ? (
+              <div className="model-popover" role="menu">
+                <div className="mp-section-title">模型</div>
+                <div className="mp-list">
+                  <button
+                    type="button"
+                    className={`mp-row ${currentModelValue === "" ? "selected" : ""}`}
+                    onClick={() => void handleModelChange("")}
+                  >
+                    <span className="mp-check">{currentModelValue === "" ? <IconCheck size={14} /> : null}</span>
+                    <span className="mp-label">默认（跟随智能体）</span>
+                  </button>
+                  {modelOptionsWithCurrent.map((provider) => (
+                    <div key={provider.id}>
+                      <div className="mp-provider">{provider.name}</div>
+                      {provider.models.map(([mid, mname]) => {
+                        const val = `${provider.id}::${mid}`;
+                        const sel = val === currentModelValue;
+                        return (
+                          <button
+                            key={val}
+                            type="button"
+                            className={`mp-row ${sel ? "selected" : ""}`}
+                            onClick={() => void handleModelChange(val)}
+                          >
+                            <span className="mp-check">{sel ? <IconCheck size={14} /> : null}</span>
+                            <span className="mp-label">{mname}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+                {thinkingAvailable ? (
+                  <>
+                    <div className="mp-divider" />
+                    <div className="mp-section-title">思考强度</div>
+                    <div className="mp-think-options">
+                      {thinkingLevels.map((lv) => (
+                        <button
+                          key={lv}
+                          type="button"
+                          className={`mp-chip ${thinkingCurrent === lv ? "selected" : ""}`}
+                          disabled={thinkingBusy}
+                          onClick={() => handleThinkingSelect(lv)}
+                        >
+                          {thinkingOptionLabel(lv)}
+                        </button>
+                      ))}
+                    </div>
+                    {isBudgetThinking && thinkingCurrent === "budget" ? (
+                      <div className="mp-budget-row">
+                        <input
+                          type="number"
+                          className="input"
+                          min={thinkingControl?.budget_min ?? 1}
+                          max={thinkingControl?.budget_max ?? undefined}
+                          step={1024}
+                          value={budgetInput}
+                          disabled={thinkingBusy}
+                          onChange={(e) => setBudgetInput(Number(e.target.value))}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitBudgetInput();
+                            }
+                          }}
+                        />
+                        <button type="button" className="btn small primary" onClick={commitBudgetInput}>
+                          应用
+                        </button>
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+          {streaming ? (
+            <button className="composer-send stop" title="停止生成" onClick={() => void handleStop()}>
+              <IconStop size={16} />
+            </button>
+          ) : (
+            <button
+              className="composer-send"
+              title="发送"
+              disabled={!input.trim() || uploading}
+              onClick={() => void handleSend()}
+            >
+              <IconSend size={17} />
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="composer-meta">
+        <span className="composer-keyhint">Enter 发送 · Shift+Enter 换行</span>
+        <span className="spacer" />
+        {usage?.estimated_tokens ? (
+          <span>
+            上下文 {usage.estimated_tokens}
+            {usage.max_input_length ? ` / ${usage.max_input_length}` : ""} tokens
+          </span>
+        ) : null}
+        {chat?.status === "idle" && projection.finished ? <span>已完成</span> : null}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="chat-root">
+      <div className="chat-header">
+        <div className="chat-header-title">
+          <div className="chat-header-name">
+            {chat ? chat.name || "新会话" : "新会话"}
+          </div>
+          <div className="chat-header-meta">
+            <span>{agent?.name || agentId || "default"}</span>
+            <span className="meta-session">· {chat ? `会话 ${chat.session_id}` : "开始一段新的对话"}</span>
+            {chat?.status === "running" || streaming ? (
+              <>
+                <span>·</span>
+                <span>运行中</span>
+              </>
+            ) : null}
+          </div>
+        </div>
+        <div className="chat-header-actions">
+          {chat && lastTurnId ? (
+            <button
+              className="icon-btn header-desktop-action"
+              title="从最近一轮分叉为新会话"
+              onClick={() => void handleForkChat()}
+            >
+              <IconPlug size={16} />
+            </button>
+          ) : null}
+          {chat ? (
+            <button
+              className="icon-btn header-desktop-action"
+              title="重命名会话"
+              onClick={() => void handleRenameChat()}
+            >
+              <IconEdit size={16} />
+            </button>
+          ) : null}
+          {chat ? (
+            <button
+              className="icon-btn header-desktop-action"
+              title="归档会话"
+              onClick={() => void handleArchiveChat()}
+            >
+              <IconFolder size={16} />
+            </button>
+          ) : null}
+          <button
+            className="icon-btn header-desktop-action"
+            title="刷新会话"
+            onClick={() => handleRefreshChat()}
+          >
+            <IconRefresh size={17} />
+          </button>
+          <div className="header-more" ref={headerMenuRef}>
+            <button
+              className={`icon-btn header-more-btn ${headerMenuOpen ? "active" : ""}`}
+              title="更多操作"
+              onClick={() => setHeaderMenuOpen((v) => !v)}
+            >
+              <span style={{ fontSize: 18, lineHeight: 1 }}>⋯</span>
+            </button>
+            {headerMenuOpen ? (
+              <div className="header-more-menu">
+                {chat && lastTurnId ? (
+                  <button
+                    className="hm-item"
+                    onClick={() => {
+                      setHeaderMenuOpen(false);
+                      void handleForkChat();
+                    }}
+                  >
+                    <IconPlug size={15} /> 分叉为新会话
+                  </button>
+                ) : null}
+                {chat ? (
+                  <button
+                    className="hm-item"
+                    onClick={() => {
+                      setHeaderMenuOpen(false);
+                      void handleRenameChat();
+                    }}
+                  >
+                    <IconEdit size={15} /> 重命名
+                  </button>
+                ) : null}
+                {chat ? (
+                  <button
+                    className="hm-item"
+                    onClick={() => {
+                      setHeaderMenuOpen(false);
+                      void handleArchiveChat();
+                    }}
+                  >
+                    <IconFolder size={15} /> 归档
+                  </button>
+                ) : null}
+                <button
+                  className="hm-item"
+                  onClick={() => {
+                    setHeaderMenuOpen(false);
+                    handleRefreshChat();
+                  }}
+                >
+                  <IconRefresh size={15} /> 刷新会话
+                </button>
+              </div>
+            ) : null}
+          </div>
+          <button
+            className={`icon-btn ${rightOpen ? "active" : ""}`}
+            title="右侧面板"
+            onClick={onToggleRight}
+          >
+            <IconSidebar size={17} />
+          </button>
+        </div>
+      </div>
+
+      {isEmpty ? (
+        <div className="chat-hero chat-hero-dsh">
+          <div className="chat-hero-inner">
+            <div className="hero-brand-row">
+              <span className="hero-brand-mark">Q</span>
+              <h1 className="hero-brand-title">QwenPaw</h1>
+              <span className="hero-badge">预览版</span>
+            </div>
+            <p className="hero-tagline">懂你所需，伴你左右</p>
+            {composerNode}
+          </div>
+        </div>
+      ) : (
+        <>
+          <div
+            className="chat-scroll"
+            ref={scrollRef}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            }}
+          >
+            <div className="chat-column">
+              {historyHasMore || loadingOlder ? (
+                <div style={{ display: "flex", justifyContent: "center" }}>
+                  <button
+                    className="btn small ghost older-btn"
+                    disabled={loadingOlder}
+                    onClick={() => void loadOlderMessages()}
+                  >
+                    {loadingOlder ? "加载中…" : "加载更早消息"}
+                  </button>
+                </div>
+              ) : null}
+              {olderError ? <div className="chat-error">{olderError}</div> : null}
+              {loadingHistory ? (
+                <div className="empty-state">正在加载会话…</div>
+              ) : (
+                <>
+                  {renderTranscript(items, streaming)}
+                  {streaming && !hasLiveProcess ? (
+                    <div className="msg-assistant msg-pending" aria-live="polite">
+                      <span className="pending-dots" aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                      <span>正在思考…</span>
+                      {streamingElapsed > 0 ? (
+                        <span className="pending-elapsed">{streamingElapsed}s</span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </>
+              )}
+              {projection.error ? <div className="chat-error">{projection.error}</div> : null}
+              {projection.error === "已停止" ? null : error && !projection.error ? (
+                <div className="chat-error">{error}</div>
+              ) : null}
+              {approvals.map((approval) => (
+                <div className="approval-card" key={approval.request_id}>
+                  <div className="approval-head">
+                    <span className="badge warn">等待审批</span>
+                    <span>{approval.tool_display_name || approval.tool_name || "工具调用"}</span>
+                  </div>
+                  {approval.reasoning ? (
+                    <div className="muted" style={{ fontSize: 12.5 }}>
+                      {approval.reasoning}
+                    </div>
+                  ) : null}
+                  {approval.findings_summary ? (
+                    <div style={{ fontSize: 12.5 }}>{approval.findings_summary}</div>
+                  ) : null}
+                  {approval.tool_params ? (
+                    <pre>{JSON.stringify(approval.tool_params, null, 2)}</pre>
+                  ) : null}
+                  <div className="approval-actions">
+                    <button
+                      className="btn primary small"
+                      onClick={() => void handleApproval("approve", approval)}
+                    >
+                      <IconCheck size={14} /> 允许
+                    </button>
+                    <button
+                      className="btn small danger"
+                      onClick={() => void handleApproval("deny", approval)}
+                    >
+                      <IconX size={14} /> 拒绝
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+          {composerNode}
+        </>
+      )}
+    </div>
+  );
+}

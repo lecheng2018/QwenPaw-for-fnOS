@@ -1,0 +1,32 @@
+{
+  "name": "dsh-web-qwenpaw",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/xterm": "^5.5.0",
+    "dompurify": "^3.2.4",
+    "highlight.js": "11.13.0",
+    "marked": "^15.0.12",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.11"
+  },
+  "description": "QwenPaw 外挂前端：以 dsh web 视觉与信息架构重建的 QwenPaw 对话/管理界面（React + Vite）",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  }
+}

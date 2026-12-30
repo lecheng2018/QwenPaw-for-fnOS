@@ -16,6 +16,10 @@
 - **日志**：实时读取、自动滚底、级别与关键字筛选、高亮、复制、筛选导出和确认清空。
 - **飞牛适配**：Gateway 双桌面入口、手机底部导航、App 全屏返回和动态标题；管理台为 Vue 3 + TypeScript 静态页面，无需常驻 Node 管理服务。
 
+## 可选：dsh Web 风格对话前端
+
+仓库附带 [`dsh-web/`](dsh-web) —— 一套以 dsh web 视觉与信息架构重写的 QwenPaw 对话前端（React + Vite，通过 `QWENPAW_CONSOLE_STATIC_DIR` 外挂替换 Console，不修改内核）。支持流式对话、思考强度 / 模型 / 审批模式选择、会话分组、文件 / 终端 / 定时任务 / 技能 / 插件 / MCP 等页面与移动端适配。当前仅提供源码与接入说明，**尚未接入随包构建与管理台切换开关**；详见 [dsh-web/README.md](dsh-web/README.md) 与 [docs/dsh-web-frontend.md](docs/dsh-web-frontend.md)。
+
 ## 安装与首次使用
 
 要求 fnOS **1.2.1200 或更高版本**、x86_64。`nodejs_v24` 和 `python312` 由平台按应用声明处理；Ollama 需另行安装配置。
