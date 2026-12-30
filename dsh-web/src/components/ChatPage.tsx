@@ -59,6 +59,10 @@ import {
   IconTarget,
   IconRocket,
   IconGear,
+  IconTerminal,
+  IconFile,
+  IconSearch,
+  IconWrench,
 } from "./Icons";
 
 const COMMAND_DESC_ZH: Record<string, string> = {
@@ -330,9 +334,96 @@ interface HistoryCacheEntry {
 const historyCache = new Map<string, HistoryCacheEntry>();
 const HISTORY_CACHE_TTL = 20000;
 
+const TOOL_LABELS_ZH: Record<string, string> = {
+  execute_shell_command: "运行命令",
+  shell: "运行命令",
+  bash: "运行命令",
+  write_file: "写入文件",
+  append_file: "写入文件",
+  edit_file: "编辑文件",
+  replace_text: "编辑文件",
+  read_file: "读取文件",
+  view_file: "读取文件",
+  recall_history: "回忆历史",
+  memory_search: "搜索记忆",
+  anysearch: "搜索",
+  web_search: "搜索",
+  spawn_subagent: "子智能体",
+  send_message: "发送消息",
+  get_current_time: "查看时间",
+  list_dir: "查看目录",
+  list_directory: "查看目录",
+};
+
+function toolDisplayName(name: string): string {
+  const raw = String(name || "").trim();
+  if (!raw) return "工具调用";
+  const lower = raw.toLowerCase();
+  if (TOOL_LABELS_ZH[lower]) return TOOL_LABELS_ZH[lower];
+  if (lower.startsWith("anysearch") || lower.includes("search")) return "搜索";
+  if (lower.includes("shell") || lower.includes("command") || lower.includes("exec")) return "运行命令";
+  if (lower.includes("write") || lower.includes("append")) return "写入文件";
+  if (lower.includes("edit") || lower.includes("replace")) return "编辑文件";
+  if (lower.includes("read") || lower.includes("view")) return "读取文件";
+  return raw;
+}
+
+function toolIcon(name: string): React.ReactNode {
+  const lower = String(name || "").toLowerCase();
+  if (lower.includes("shell") || lower.includes("command") || lower.includes("exec") || lower.includes("bash")) {
+    return <IconTerminal size={14} />;
+  }
+  if (lower.includes("write") || lower.includes("append") || lower.includes("edit") || lower.includes("replace")) {
+    return <IconEdit size={14} />;
+  }
+  if (lower.includes("read") || lower.includes("view") || lower.includes("file")) {
+    return <IconFile size={14} />;
+  }
+  if (lower.includes("search") || lower.includes("recall") || lower.includes("memory")) {
+    return <IconSearch size={14} />;
+  }
+  return <IconWrench size={14} />;
+}
+
 function summarizeArgs(args: string): string {
-  const firstLine = (args || "").trim().split(/\r?\n/)[0] || "";
+  const raw = String(args || "").trim();
+  if (!raw) return "";
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const key of ["title", "description", "command", "cmd", "file_path", "path", "query", "pattern", "url", "prompt"]) {
+        const value = (parsed as Record<string, unknown>)[key];
+        if (typeof value === "string" && value.trim()) {
+          const line = value.trim().split(/\r?\n/)[0];
+          return line.length > 120 ? `${line.slice(0, 117)}…` : line;
+        }
+      }
+    }
+  } catch {
+    /* not JSON — fall back to raw text */
+  }
+  const firstLine = raw.split(/\r?\n/)[0] || "";
   return firstLine.length > 120 ? `${firstLine.slice(0, 117)}…` : firstLine;
+}
+
+function prettyArgs(args: string): string {
+  const raw = String(args || "");
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
+function reasoningPreview(text: string): string {
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const flat = line
+      .replace(/^[\s#>*`\-]+/, "")
+      .replace(/\*\*|__|`/g, "")
+      .trim();
+    if (flat) return flat.length > 96 ? `${flat.slice(0, 94)}…` : flat;
+  }
+  return "";
 }
 
 function toolStatusLabel(status: string): string {
@@ -345,46 +436,76 @@ const TOOL_OUTPUT_MAX = 4000;
 
 const ToolBlock = memo(function ToolBlock({ tool }: { tool: ToolCallItem }) {
   const status = toolStatusLabel(tool.status);
+  const [open, setOpen] = useState(false);
   const [showAllOutput, setShowAllOutput] = useState(false);
+  const [copied, setCopied] = useState<"args" | "output" | null>(null);
   const fullOutput = tool.output ?? "";
   const outputTooLong = fullOutput.length > TOOL_OUTPUT_MAX;
   const shownOutput = outputTooLong && !showAllOutput
     ? `${fullOutput.slice(0, TOOL_OUTPUT_MAX)}\n…（已截断，共 ${fullOutput.length} 字）`
     : fullOutput;
+  const summary =
+    summarizeArgs(tool.args) ||
+    (tool.output ? String(tool.output).split(/\r?\n/)[0] : "");
+
+  async function copy(kind: "args" | "output") {
+    const value = kind === "args" ? prettyArgs(tool.args) : fullOutput;
+    if (!value) return;
+    const ok = await copyTextToClipboard(value);
+    setCopied(ok ? kind : null);
+    window.setTimeout(() => setCopied((cur) => (cur === kind ? null : cur)), 1600);
+  }
+
   return (
-    <details className="tool-card">
-      <summary>
+    <details
+      className="tool-card"
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
+      <summary title={tool.name || undefined}>
         <span className="chev">
           <IconChevronRight size={14} />
         </span>
-        <span className="tool-name">{tool.name || "工具调用"}</span>
-        <span className="tool-dot" />
-        <span className="tool-summary">
-          {summarizeArgs(tool.args) || (tool.output ? String(tool.output).split(/\r?\n/)[0] : "")}
-        </span>
+        <span className="tool-icon">{toolIcon(tool.name)}</span>
+        <span className="tool-name">{toolDisplayName(tool.name)}</span>
+        {summary ? <span className="tool-summary">{summary}</span> : null}
         {status ? (
           <span className={`badge ${tool.status === "failed" ? "err" : "warn"}`}>{status}</span>
         ) : null}
       </summary>
-      <div className="tool-body">
-        {tool.args ? (
-          <div>
-            <div className="tool-label">{tool.callId ? `参数 · ${tool.callId}` : "参数"}</div>
-            <pre>{tool.args}</pre>
-          </div>
-        ) : null}
-        {tool.output !== undefined ? (
-          <div>
-            <div className="tool-label">结果</div>
-            <pre>{shownOutput}</pre>
-            {outputTooLong ? (
-              <button className="btn small ghost md-more" onClick={() => setShowAllOutput((v) => !v)}>
-                {showAllOutput ? "收起结果" : "展开全部结果"}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
+      {open ? (
+        <div className="tool-body">
+          {tool.args ? (
+            <div>
+              <div className="tool-label-row">
+                <span className="tool-label">
+                  {tool.callId ? `参数 · ${tool.callId}` : "参数"}
+                </span>
+                <button type="button" className="tool-copy" onClick={() => void copy("args")}>
+                  {copied === "args" ? "已复制" : "复制"}
+                </button>
+              </div>
+              <pre>{prettyArgs(tool.args)}</pre>
+            </div>
+          ) : null}
+          {tool.output !== undefined ? (
+            <div>
+              <div className="tool-label-row">
+                <span className="tool-label">输出</span>
+                <button type="button" className="tool-copy" onClick={() => void copy("output")}>
+                  {copied === "output" ? "已复制" : "复制"}
+                </button>
+              </div>
+              <pre className="tool-output">{shownOutput}</pre>
+              {outputTooLong ? (
+                <button className="btn small ghost md-more" onClick={() => setShowAllOutput((v) => !v)}>
+                  {showAllOutput ? "收起结果" : "展开全部结果"}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </details>
   );
 });
@@ -443,6 +564,39 @@ const MarkdownBody = memo(function MarkdownBody({ text }: { text: string }) {
   );
 });
 
+const ReasoningRow = memo(function ReasoningRow({
+  text,
+  live,
+  status,
+}: {
+  text: string;
+  live?: boolean;
+  status?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const preview = reasoningPreview(text);
+  const thinking = !!live && status === "in_progress";
+  return (
+    <details className="reason-row" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        <span className="chev">
+          <IconChevronRight size={14} />
+        </span>
+        <span className="reason-label">
+          <span className="reason-spark" aria-hidden="true">✦</span>思考
+        </span>
+        <span className="reason-preview">{preview || (thinking ? "思考中…" : "")}</span>
+        {thinking ? <span className="reason-state">思考中</span> : null}
+      </summary>
+      {open ? (
+        <div className="reason-body">
+          <MarkdownBody text={text} />
+        </div>
+      ) : null}
+    </details>
+  );
+});
+
 const MessageItemView = memo(function MessageItemView({
   item,
   streaming,
@@ -470,10 +624,7 @@ const MessageItemView = memo(function MessageItemView({
   return (
     <div className="msg-assistant">
       {item.reasoning.trim() ? (
-        <details className="think" open={streaming && item.status === "in_progress" && !item.text.trim()}>
-          <summary>思考过程</summary>
-          <div>{item.reasoning}</div>
-        </details>
+        <ReasoningRow text={item.reasoning} live={streaming} status={item.status} />
       ) : null}
       {item.text.trim() ? <MarkdownBody text={item.text} /> : null}
       {item.status === "failed" ? <div className="badge err">生成失败</div> : null}
@@ -510,6 +661,7 @@ const TurnProcessGroup = memo(function TurnProcessGroup({
   const counts: string[] = [];
   if (thinkCount > 0) counts.push(`思考 ${thinkCount} 段`);
   if (toolCount > 0) counts.push(`工具调用 ${toolCount} 次`);
+  const [open, setOpen] = useState(false);
   const hasDuration = !!durationMs && durationMs >= 1000;
   const summaryText = finished
     ? hasDuration
@@ -521,7 +673,12 @@ const TurnProcessGroup = memo(function TurnProcessGroup({
       ? counts.join(" · ")
       : "处理过程";
   return (
-    <details className="process-group turn-group" title={counts.join(" · ") || undefined}>
+    <details
+      className="process-group turn-group"
+      title={counts.join(" · ") || undefined}
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
       <summary>
         <span className="tg-status">{summaryText}</span>
         <span className="tg-spacer" />
@@ -529,34 +686,38 @@ const TurnProcessGroup = memo(function TurnProcessGroup({
           <IconChevronRight size={14} />
         </span>
       </summary>
-      <div className="process-body">
-        {items.map((item, idx) => {
-          if (item.kind === "assistant") {
+      {open ? (
+        <div className="process-body">
+          {items.map((item, idx) => {
+            if (item.kind === "assistant") {
+              return (
+                <div className="process-reason" key={`${item.kind}:${item.id}:${idx}`}>
+                  {item.reasoning.trim() ? (
+                    <>
+                      <div className="tool-label">思考过程</div>
+                      <div className="process-reason-md">
+                        <MarkdownBody text={item.reasoning} />
+                      </div>
+                    </>
+                  ) : null}
+                  {item.text.trim() ? (
+                    <div className="process-msg">
+                      <MarkdownBody text={item.text} />
+                    </div>
+                  ) : null}
+                </div>
+              );
+            }
             return (
-              <div className="process-reason" key={`${item.kind}:${item.id}:${idx}`}>
-                {item.reasoning.trim() ? (
-                  <>
-                    <div className="tool-label">思考过程</div>
-                    <div className="process-reason-text">{item.reasoning}</div>
-                  </>
-                ) : null}
-                {item.text.trim() ? (
-                  <div className="process-msg">
-                    <MarkdownBody text={item.text} />
-                  </div>
-                ) : null}
-              </div>
+              <MessageItemView
+                key={`${item.kind}:${item.id}:${idx}`}
+                item={item}
+                streaming={false}
+              />
             );
-          }
-          return (
-            <MessageItemView
-              key={`${item.kind}:${item.id}:${idx}`}
-              item={item}
-              streaming={false}
-            />
-          );
-        })}
-      </div>
+          })}
+        </div>
+      ) : null}
     </details>
   );
 });
@@ -592,7 +753,20 @@ function renderTranscript(items: ChatItem[], streaming: boolean) {
     const live = streaming && i > lastUserIndex;
     if (live) {
       // While a reply is streaming, keep the current turn's process visible
-      // so thinking / tool calls appear in real time.
+      // so thinking / tool calls appear in real time. A compact header shows
+      // how many steps the agent has executed so far (like the official web).
+      const processCount = turn.filter(
+        (it) => it.kind === "tool" || (it.kind === "assistant" && !it.text.trim()),
+      ).length;
+      if (processCount > 0) {
+        out.push(
+          <div className="live-process-head" key={`live-head:${turn[0].id}`}>
+            <span className="live-spinner" aria-hidden="true" />
+            <span>正在执行中…</span>
+            <span className="live-step-count">· {processCount} 个步骤</span>
+          </div>,
+        );
+      }
       turn.forEach((it, k) => {
         out.push(
           <MessageItemView
