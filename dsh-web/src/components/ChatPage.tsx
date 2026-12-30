@@ -2160,7 +2160,7 @@ export function ChatPage(props: ChatPageProps) {
         <span className="composer-keyhint">Enter 发送 · Shift+Enter 换行</span>
         <span className="spacer" />
         {usagePercent !== null ? (
-          <div className="usage-picker" ref={usageRef}>
+          <div className="ctx-usage-picker" ref={usageRef}>
             <button
               type="button"
               className={`ctx-usage ${
@@ -2182,26 +2182,26 @@ export function ChatPage(props: ChatPageProps) {
             </button>
             {usageOpen ? (
               <div
-                className={`usage-popover ${
+                className={`ctx-usage-popover ${
                   usagePercent >= 85 ? "danger" : usagePercent >= 70 ? "warn" : ""
                 }`}
                 role="dialog"
                 aria-label="上下文用量"
               >
-                <div className="usage-top">
-                  <span className="usage-title">上下文占用</span>
-                  <span className="usage-rate">
+                <div className="cu-top">
+                  <span className="cu-title">上下文占用</span>
+                  <span className="cu-rate">
                     {formatUsagePercent(usagePercent)}%
                   </span>
                 </div>
-                <div className="usage-bar">
+                <div className="cu-bar">
                   <span
                     style={{
                       width: `${Math.max(0, Math.min(100, usagePercent))}%`,
                     }}
                   />
                 </div>
-                <div className="usage-row usage-used">
+                <div className="cu-row cu-used">
                   <span>已用</span>
                   <span>
                     {formatTokenTotal(Number(usage?.estimated_tokens) || 0)} /{" "}
@@ -2210,20 +2210,20 @@ export function ChatPage(props: ChatPageProps) {
                 </div>
                 {usageStats.length ? (
                   <>
-                    <div className="usage-divider" />
+                    <div className="cu-divider" />
                     {usageStats.map((row) => (
-                      <div className="usage-row" key={row.label}>
+                      <div className="cu-row" key={row.label}>
                         <span>{row.label}</span>
-                        <span className={row.tone === "ok" ? "usage-ok" : undefined}>
+                        <span className={row.tone === "ok" ? "cu-ok" : undefined}>
                           {row.value}
                         </span>
                       </div>
                     ))}
                   </>
                 ) : null}
-                <div className="usage-divider" />
-                <div className="usage-manage-label">上下文管理</div>
-                <div className="usage-actions">
+                <div className="cu-divider" />
+                <div className="cu-manage-label">上下文管理</div>
+                <div className="cu-actions">
                   <button
                     type="button"
                     className="btn small"
