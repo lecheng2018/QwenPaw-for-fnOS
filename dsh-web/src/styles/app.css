@@ -4777,3 +4777,41 @@ body[data-ds-dark-theme] .perm-menu {
     min-width: 188px;
   }
 }
+
+/* ccweb-style context usage indicator (ring + percent) */
+.ctx-usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--c-faint);
+}
+
+.ctx-total,
+.ctx-sep,
+.ctx-percent {
+  color: var(--c-faint);
+}
+
+.ctx-ring {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.ctx-ring-track {
+  stroke: var(--c-line-strong);
+}
+
+.ctx-ring-value {
+  stroke: var(--c-ink-2);
+}
+
+.ctx-usage.warn .ctx-ring-value {
+  stroke: var(--c-warn);
+}
+
+.ctx-usage.danger .ctx-ring-value {
+  stroke: var(--c-danger);
+}

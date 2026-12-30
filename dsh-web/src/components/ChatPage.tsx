@@ -85,6 +85,44 @@ function commandDescZh(name: string, desc?: string): string {
   return COMMAND_DESC_ZH[name] || desc || "";
 }
 
+function formatTokenTotal(n: number): string {
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(Math.round(n));
+}
+
+function formatUsagePercent(p: number): string {
+  if (!Number.isFinite(p) || p <= 0) return "0";
+  if (p < 1) return p.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+  if (p < 10) return p.toFixed(1).replace(/\.0$/, "");
+  return String(Math.round(p));
+}
+
+function ContextRing({ percent }: { percent: number }) {
+  const radius = 9;
+  const circumference = 2 * Math.PI * radius;
+  const clamped = Math.max(0, Math.min(100, percent));
+  const dashOffset = circumference * (1 - clamped / 100);
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" className="ctx-ring">
+      <circle cx="12" cy="12" r={radius} fill="none" strokeWidth="3" className="ctx-ring-track" />
+      <circle
+        cx="12"
+        cy="12"
+        r={radius}
+        fill="none"
+        strokeWidth="3"
+        strokeLinecap="round"
+        strokeDasharray={circumference}
+        strokeDashoffset={dashOffset}
+        transform="rotate(-90 12 12)"
+        className="ctx-ring-value"
+      />
+    </svg>
+  );
+}
+
 type ApprovalIconName = "eye" | "spark" | "cpu" | "shield" | "alert";
 
 const APPROVAL_LEVELS: Array<{
@@ -1393,6 +1431,26 @@ export function ChatPage(props: ChatPageProps) {
   const usage = projection.contextUsage as
     | { estimated_tokens?: number; max_input_length?: number; context_usage_ratio?: number }
     | null;
+  const usagePercent = (() => {
+    if (!usage) return null;
+    if (
+      typeof usage.context_usage_ratio === "number" &&
+      Number.isFinite(usage.context_usage_ratio)
+    ) {
+      return Math.max(0, usage.context_usage_ratio);
+    }
+    if (usage.estimated_tokens && usage.max_input_length) {
+      return (Number(usage.estimated_tokens) / Number(usage.max_input_length)) * 100;
+    }
+    return null;
+  })();
+  const totalTokens =
+    Number((projection.usage as Record<string, unknown> | null)?.total_tokens) || 0;
+  const usageTitle = usage
+    ? `上下文 ${usage.estimated_tokens ?? 0}${
+        usage.max_input_length ? ` / ${usage.max_input_length}` : ""
+      } tokens${totalTokens > 0 ? ` · 累计 ${totalTokens} tokens` : ""}`
+    : undefined;
 
   async function loadOlderMessages() {
     if (!chat || !historyCursor || loadingOlder) return;
@@ -1770,10 +1828,21 @@ export function ChatPage(props: ChatPageProps) {
       <div className="composer-meta">
         <span className="composer-keyhint">Enter 发送 · Shift+Enter 换行</span>
         <span className="spacer" />
-        {usage?.estimated_tokens ? (
-          <span>
-            上下文 {usage.estimated_tokens}
-            {usage.max_input_length ? ` / ${usage.max_input_length}` : ""} tokens
+        {usagePercent !== null ? (
+          <span
+            className={`ctx-usage ${
+              usagePercent >= 85 ? "danger" : usagePercent >= 70 ? "warn" : ""
+            }`}
+            title={usageTitle}
+          >
+            {totalTokens > 0 ? (
+              <>
+                <span className="ctx-total">{formatTokenTotal(totalTokens)}</span>
+                <span className="ctx-sep">·</span>
+              </>
+            ) : null}
+            <ContextRing percent={usagePercent} />
+            <span className="ctx-percent">{formatUsagePercent(usagePercent)}%</span>
           </span>
         ) : null}
         {chat?.status === "idle" && projection.finished ? <span>已完成</span> : null}
