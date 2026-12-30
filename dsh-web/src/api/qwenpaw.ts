@@ -500,7 +500,7 @@ export const qp = {
       headers: authHeaders(),
       body: fd,
     });
-    if (!response.ok) throw new Error(`Upload failed: HTTP ${response.status}`);
+    if (!response.ok) throw new Error(`上传失败：HTTP ${response.status}`);
     return response.json();
   },
   pushMessages: (sessionId?: string) =>

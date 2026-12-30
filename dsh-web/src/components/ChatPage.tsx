@@ -35,6 +35,7 @@ import {
   type UserAttachment,
 } from "../lib/chatModel";
 import { copyTextToClipboard, renderMarkdown } from "../lib/format";
+import { agentDisplayName, toolDisplayName } from "../lib/labels";
 import { uid } from "../lib/uuid";
 import {
   IconChevronDown,
@@ -192,7 +193,7 @@ function loopModeName(mode: LoopModeInfo): string {
   const zh = i18n && (i18n["zh-CN"] || i18n.zh);
   if (zh) return String(zh);
   if (LOOP_NAME_ZH[mode.id]) return LOOP_NAME_ZH[mode.id];
-  return mode.name || mode.id;
+  return String(mode.name || mode.id).replace(/ Copy$/, " 副本");
 }
 
 function loopModeDesc(mode: LoopModeInfo): string {
@@ -335,40 +336,6 @@ interface HistoryCacheEntry {
 }
 const historyCache = new Map<string, HistoryCacheEntry>();
 const HISTORY_CACHE_TTL = 20000;
-
-const TOOL_LABELS_ZH: Record<string, string> = {
-  execute_shell_command: "运行命令",
-  shell: "运行命令",
-  bash: "运行命令",
-  write_file: "写入文件",
-  append_file: "写入文件",
-  edit_file: "编辑文件",
-  replace_text: "编辑文件",
-  read_file: "读取文件",
-  view_file: "读取文件",
-  recall_history: "回忆历史",
-  memory_search: "搜索记忆",
-  anysearch: "搜索",
-  web_search: "搜索",
-  spawn_subagent: "子智能体",
-  send_message: "发送消息",
-  get_current_time: "查看时间",
-  list_dir: "查看目录",
-  list_directory: "查看目录",
-};
-
-function toolDisplayName(name: string): string {
-  const raw = String(name || "").trim();
-  if (!raw) return "工具调用";
-  const lower = raw.toLowerCase();
-  if (TOOL_LABELS_ZH[lower]) return TOOL_LABELS_ZH[lower];
-  if (lower.startsWith("anysearch") || lower.includes("search")) return "搜索";
-  if (lower.includes("shell") || lower.includes("command") || lower.includes("exec")) return "运行命令";
-  if (lower.includes("write") || lower.includes("append")) return "写入文件";
-  if (lower.includes("edit") || lower.includes("replace")) return "编辑文件";
-  if (lower.includes("read") || lower.includes("view")) return "读取文件";
-  return raw;
-}
 
 function toolIcon(name: string): React.ReactNode {
   const lower = String(name || "").toLowerCase();
@@ -2422,7 +2389,7 @@ export function ChatPage(props: ChatPageProps) {
         </div>
       </div>
       <div className="composer-meta">
-        <span className="composer-keyhint">Enter 发送 · Shift+Enter 换行</span>
+        <span className="composer-keyhint">回车发送 · Shift+回车换行</span>
         <span className="spacer" />
         {usagePercent !== null ? (
           <div className="ctx-usage-picker" ref={usageRef}>
@@ -2529,7 +2496,7 @@ export function ChatPage(props: ChatPageProps) {
             {chat ? chat.name || "新会话" : "新会话"}
           </div>
           <div className="chat-header-meta">
-            <span>{agent?.name || agentId || "default"}</span>
+            <span>{agentDisplayName(agent) || agentId || "默认"}</span>
             <span className="meta-session">· {chat ? `会话 ${chat.session_id}` : "开始一段新的对话"}</span>
             {chat?.status === "running" || streaming ? (
               <>

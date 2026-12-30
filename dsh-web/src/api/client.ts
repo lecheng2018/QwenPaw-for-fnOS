@@ -154,7 +154,7 @@ export async function request<T = unknown>(
     });
   } catch (err) {
     if (rest.signal?.aborted) throw err;
-    throw new ApiError(0, `Network error: ${(err as Error).message}`);
+    throw new ApiError(0, `网络错误：${(err as Error).message}`);
   }
   if (raw) return response as unknown as T;
   const text = await response.text();

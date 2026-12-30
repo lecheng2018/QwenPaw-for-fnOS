@@ -18,7 +18,7 @@
 
 ## 可选：dsh Web 风格对话前端
 
-仓库附带 [`dsh-web/`](dsh-web) —— 一套以 dsh web 视觉与信息架构重写的 QwenPaw 对话前端（React + Vite，通过 `QWENPAW_CONSOLE_STATIC_DIR` 外挂替换 Console，不修改内核）。支持流式对话、思考强度 / 模型 / 审批模式选择、会话分组、文件 / 终端 / 定时任务 / 技能 / 插件 / MCP 等页面与移动端适配。当前仅提供源码与接入说明，**尚未接入随包构建与管理台切换开关**；详见 [dsh-web/README.md](dsh-web/README.md) 与 [docs/dsh-web-frontend.md](docs/dsh-web-frontend.md)。
+仓库附带 [`dsh-web/`](dsh-web) —— 一套以 dsh web 视觉与信息架构重写的 QwenPaw 对话前端（React + Vite，通过 `QWENPAW_CONSOLE_STATIC_DIR` 外挂替换 Console，不修改内核）。支持流式对话、思考强度 / 模型 / 审批模式选择、会话分组、自定义 Loop 模式、访问控制、文件 / 终端 / 定时任务 / 技能 / 插件 / MCP / 记忆 / 用量统计等页面与移动端适配。当前仅提供源码与接入说明，**尚未接入随包构建与管理台切换开关**；详见 [dsh-web/README.md](dsh-web/README.md) 与 [docs/dsh-web-frontend.md](docs/dsh-web-frontend.md)。
 
 ## 安装与首次使用
 

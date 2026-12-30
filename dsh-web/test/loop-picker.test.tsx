@@ -100,4 +100,36 @@ describe("Loop mode picker", () => {
       expect(trigger.textContent).toContain("默认");
     });
   });
+
+  it("shows enabled custom loops from the catalog and prefixes their slash command", async () => {
+    mocks.listLoopModes.mockResolvedValue([
+      { id: "default", name: "default", slash_command: "", description: "The standard guarded agent loop.", source: "builtin" },
+      { id: "custom:quality", name: "质量优先", slash_command: "quality", description: "自定义 Gate 流程。", source: "custom" },
+    ]);
+    render(
+      <ChatPage
+        agentId="default"
+        chat={null}
+        agents={[]}
+        onChatCreated={vi.fn()}
+        onRefreshChats={vi.fn()}
+        rightOpen={false}
+        onToggleRight={vi.fn()}
+      />,
+    );
+
+    const trigger = await screen.findByTitle("Loop 模式");
+    fireEvent.click(trigger);
+    const option = await screen.findByRole("option", { name: /质量优先/ });
+    expect(option.textContent).toContain("自定义 Gate 流程");
+    fireEvent.click(option);
+    expect(trigger.textContent).toContain("质量优先");
+
+    fireEvent.change(screen.getByPlaceholderText("输入消息，/ 调用指令"), {
+      target: { value: "检查代码质量" },
+    });
+    fireEvent.click(screen.getByTitle("发送"));
+    await waitFor(() => expect(mocks.sendChat).toHaveBeenCalledTimes(1));
+    expect(mocks.sendChat.mock.calls[0][0].input[0].content[0].text).toBe("/quality 检查代码质量");
+  });
 });

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { qp, type AgentInfo, type ChatGroup, type ChatSpec } from "../api/qwenpaw";
 import { formatTime } from "../lib/format";
+import { agentDisplayName } from "../lib/labels";
 import {
   IconPlus,
   IconSidebar,
@@ -43,6 +44,7 @@ export type PageKey =
   | "pluginmarket"
   | "mcp"
   | "channels"
+  | "access"
   | "pawapps"
   | "acp"
   | "env"
@@ -609,10 +611,10 @@ export function Sidebar(props: SidebarProps) {
                 onAgentChange(agent.id);
                 onNavigate?.();
               }}
-              title={agent.description || agent.name || agent.id}
+              title={agent.description || agentDisplayName(agent) || agent.id}
             >
               <span className="sb-workspace-icon"><IconFolder size={15} /></span>
-              <span className="sb-workspace-name">{agent.name || agent.id}</span>
+              <span className="sb-workspace-name">{agentDisplayName(agent) || agent.id}</span>
               {active ? <span className="sb-workspace-check"><IconCheck size={14} /></span> : null}
             </button>
           );

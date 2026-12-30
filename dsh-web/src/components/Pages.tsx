@@ -11,8 +11,18 @@ import {
   type ToolInfo,
 } from "../api/qwenpaw";
 import { formatBytes, formatNumber, formatTime } from "../lib/format";
+import {
+  agentDisplayName,
+  channelNameZh,
+  cronStatusLabel,
+  cronTriggerLabel,
+  modelTypeZh,
+  pluginDescZh,
+  pluginNameZh,
+  toolDisplayName,
+} from "../lib/labels";
 import { FilesPanel } from "./RightDock";
-import { apiUrl as qpApiUrl, authHeaders as qpAuthHeaders } from "../api/client";
+import { apiUrl as qpApiUrl, authHeaders as qpAuthHeaders, clearApiCache } from "../api/client";
 const apiUrlRef = qpApiUrl;
 const authHeadersRef = qpAuthHeaders;
 
@@ -46,6 +56,7 @@ export async function requestJson<T = any>(
             : `HTTP ${res.status}`;
     throw new Error(message);
   }
+  if ((opts.method || "GET").toUpperCase() !== "GET") clearApiCache();
   return parsed as T;
 }
 
@@ -384,7 +395,7 @@ function CronJobCard({
           <div className="cron-title-line">
             <span className="cron-name">{job.name || "未命名任务"}</span>
             {job.enabled ? <span className="badge ok">已启用</span> : <span className="badge">已暂停</span>}
-            <span className="badge">{channel}</span>
+            <span className="badge">{channelNameZh(channel)}</span>
           </div>
           <div className="cron-schedule-line">
             <span className="cron-schedule">{schedule.text}</span>
@@ -412,8 +423,8 @@ function CronJobCard({
         <span>
           上次运行：{state?.last_run_at ? formatDateTime(state.last_run_at) : "—"}
           {lastStatus ? (
-            <span className={`badge ${lastStatus === "success" ? "ok" : lastStatus === "failed" ? "err" : ""}`} style={{ marginLeft: 6 }}>
-              {lastStatus === "success" ? "成功" : lastStatus === "failed" ? "失败" : lastStatus}
+            <span className={`badge ${["success", "ok", "completed"].includes(lastStatus.toLowerCase()) ? "ok" : ["error", "failed", "failure", "timeout", "timed_out"].includes(lastStatus.toLowerCase()) ? "err" : ""}`} style={{ marginLeft: 6 }}>
+              {cronStatusLabel(lastStatus)}
             </span>
           ) : null}
         </span>
@@ -447,7 +458,7 @@ function CronJobCard({
         <div className="cron-details">
           <dl className="kv">
             <dt>投递目标</dt>
-            <dd>{channel}{j.dispatch?.target?.session_id ? ` · ${j.dispatch.target.session_id}` : ""}</dd>
+            <dd>{channelNameZh(channel)}{j.dispatch?.target?.session_id ? ` · ${j.dispatch.target.session_id}` : ""}</dd>
             <dt>任务类型</dt>
             <dd>{j.task_type === "text" ? "固定文本" : "智能体执行"}</dd>
             <dt>超时</dt>
@@ -464,10 +475,10 @@ function CronJobCard({
             history.slice(0, 6).map((h, idx) => (
               <div className="cron-history-row" key={idx}>
                 <span>{formatDateTime(h.run_at)}</span>
-                <span className={`badge ${h.status === "success" ? "ok" : h.status === "failed" ? "err" : ""}`}>
-                  {h.status === "success" ? "成功" : h.status === "failed" ? "失败" : h.status || "—"}
+                <span className={`badge ${["success", "ok", "completed"].includes(String(h.status || "").toLowerCase()) ? "ok" : ["error", "failed", "failure", "timeout", "timed_out"].includes(String(h.status || "").toLowerCase()) ? "err" : ""}`}>
+                  {cronStatusLabel(h.status) || "—"}
                 </span>
-                <span className="muted">{h.trigger || ""}</span>
+                <span className="muted">{cronTriggerLabel(h.trigger)}</span>
               </div>
             ))
           )}
@@ -807,14 +818,14 @@ export function PluginsPage() {
             <div className="list-row" key={plugin.id}>
               <div className="list-main">
                 <div className="list-title">
-                  <span className="name">{plugin.name || plugin.id}</span>
+                  <span className="name">{pluginNameZh(plugin) || plugin.id}</span>
                   <span className="badge">{pluginTypeLabel(plugin.plugin_type)}</span>
                   {plugin.version ? <span className="badge">v{plugin.version}</span> : null}
                   <span className={`badge ${plugin.status === "failed" ? "err" : "ok"}`}>
                     {pluginStatusLabel(plugin.status)}
                   </span>
                 </div>
-                <div className="list-desc">{plugin.description || "（无描述）"}</div>
+                <div className="list-desc">{pluginDescZh(plugin) || "（无描述）"}</div>
                 <div className="list-meta">
                   {plugin.id}
                   {plugin.frontend_entry ? ` · 前端入口 ${plugin.frontend_entry}` : ""}
@@ -1331,7 +1342,7 @@ export function ModelsPage() {
                   <div className="list-desc">{provider.base_url || "（未配置 Base URL）"}</div>
                   <div className="list-meta">
                     {provider.id}
-                    {provider.chat_model ? ` · 默认模型 ${provider.chat_model}` : ""}
+                    {provider.chat_model ? ` · 默认模型 ${modelTypeZh(provider.chat_model)}` : ""}
                     {provider.api_key === "" && provider.require_api_key ? " · 未配置 API Key" : ""}
                   </div>
                 </div>
@@ -1366,7 +1377,7 @@ export function ModelsPage() {
                     />
                   </label>
                   <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5 }}>
-                    <span className="muted">默认对话模型（chat_model）</span>
+                    <span className="muted">默认模型类型（chat_model）</span>
                     <input className="input" value={draft.chat_model} onChange={(e) => setDraft({ ...draft, chat_model: e.target.value })} />
                   </label>
                   <div style={{ display: "flex", gap: 8 }}>
@@ -1807,6 +1818,33 @@ export function AgentsPage({
   }
   const [tagsFor, setTagsFor] = useState<string | null>(null);
   const [tagsData, setTagsData] = useState<any>(null);
+  const [statusMap, setStatusMap] = useState<Record<string, any>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadStatuses() {
+      const rows = await Promise.all(
+        agents.map(async (agent) => {
+          try {
+            const st = await requestJson<any>(`/agents/${encodeURIComponent(agent.id)}/agent-status`);
+            return [agent.id, st] as const;
+          } catch {
+            return null;
+          }
+        }),
+      );
+      if (cancelled) return;
+      const next: Record<string, any> = {};
+      for (const row of rows) if (row) next[row[0]] = row[1];
+      setStatusMap(next);
+    }
+    void loadStatuses();
+    const timer = window.setInterval(loadStatuses, 15000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [agents]);
 
   async function openDetail(agent: AgentInfo) {
     if (detailFor === agent.id) {
@@ -1965,10 +2003,24 @@ export function AgentsPage({
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <div className="list-main">
                     <div className="list-title">
-                      <span className="name">{agent.name || agent.id}</span>
+                      <span className="name">{agentDisplayName(agent) || agent.id}</span>
                       <span className="badge">{agent.id}</span>
                       {agent.backend ? <span className="badge">{String(agent.backend)}</span> : null}
                       {agent.enabled === false ? <span className="badge">已停用</span> : null}
+                      {statusMap[agent.id] ? (
+                        statusMap[agent.id].status === "running" ? (
+                          <span
+                            className="badge ok"
+                            title={statusMap[agent.id].last_run_at ? `最近开始：${formatTime(statusMap[agent.id].last_run_at)}` : undefined}
+                          >
+                            运行中{statusMap[agent.id].running_task_count ? ` · ${statusMap[agent.id].running_task_count} 个任务` : ""}
+                          </span>
+                        ) : statusMap[agent.id].status === "disabled" ? null : (
+                          <span className="badge" title={statusMap[agent.id].last_finish_at ? `最近完成：${formatTime(statusMap[agent.id].last_finish_at)}` : undefined}>
+                            空闲
+                          </span>
+                        )
+                      ) : null}
                       {active ? <span className="badge ok">当前</span> : null}
                     </div>
                     <div className="list-desc">{agent.description || "（无描述）"}</div>
@@ -2143,11 +2195,38 @@ export function AgentsPage({
 
 /* ------------------------------------------------------------------- usage */
 
+let agentStatsCache: { ts: number; data: any } | null = null;
+const AGENT_STATS_CACHE_TTL = 180000;
+
 export function UsagePage() {
   const { data, loading, error, reload } = useLoad(() => qp.tokenUsage());
   const [details, setDetails] = useState<any[] | null>(null);
   const [detailMsg, setDetailMsg] = useState<string | null>(null);
+  const [stats, setStats] = useState<any>(null);
+  const [statsError, setStatsError] = useState<string | null>(null);
+  const [statsLoading, setStatsLoading] = useState(false);
   const usage: TokenUsage | null = data;
+
+  const loadStats = useCallback((force = false) => {
+    if (!force && agentStatsCache && Date.now() - agentStatsCache.ts < AGENT_STATS_CACHE_TTL) {
+      setStats(agentStatsCache.data);
+      setStatsError(null);
+      return;
+    }
+    setStatsError(null);
+    setStatsLoading(true);
+    requestJson<any>("/agent-stats")
+      .then((res) => {
+        agentStatsCache = { ts: Date.now(), data: res };
+        setStats(res);
+      })
+      .catch((err) => setStatsError((err as Error).message || String(err)))
+      .finally(() => setStatsLoading(false));
+  }, []);
+
+  useEffect(() => {
+    loadStats(false);
+  }, [loadStats]);
 
   async function loadDetails() {
     try {
@@ -2164,8 +2243,8 @@ export function UsagePage() {
 
   return (
     <div className="page">
-      <PageHeader title="用量统计" subtitle="Token 消耗来自 /api/token-usage">
-        <button className="btn" onClick={reload}>
+      <PageHeader title="用量统计" subtitle="Token 消耗与智能体运行统计（/api/token-usage、/api/agent-stats）">
+        <button className="btn" onClick={() => { reload(); loadStats(true); }}>
           <IconRefresh size={15} /> 刷新
         </button>
       </PageHeader>
@@ -2177,11 +2256,11 @@ export function UsagePage() {
             <>
               <div className="stat-grid">
                 <div className="stat-card">
-                  <div className="stat-label">输入 Tokens</div>
+                  <div className="stat-label">输入 Token</div>
                   <div className="stat-value">{formatNumber(usage.total_prompt_tokens)}</div>
                 </div>
                 <div className="stat-card">
-                  <div className="stat-label">输出 Tokens</div>
+                  <div className="stat-label">输出 Token</div>
                   <div className="stat-value">{formatNumber(usage.total_completion_tokens)}</div>
                 </div>
                 <div className="stat-card">
@@ -2193,6 +2272,64 @@ export function UsagePage() {
                   <div className="stat-value">{formatNumber(usage.total_cache_read_tokens)}</div>
                 </div>
               </div>
+              <h3 style={{ fontSize: 14, fontWeight: 500, margin: "22px 0 8px" }}>智能体运行统计（近 30 天）</h3>
+              {statsError ? <div className="muted" style={{ fontSize: 12.5 }}>加载失败：{statsError}</div> : null}
+              {!stats && !statsError ? <div className="muted" style={{ fontSize: 12.5 }}>{statsLoading ? "正在统计（历史数据较多时可能需要十几秒）…" : "加载中…"}</div> : null}
+              {stats ? (
+                <>
+                  <div className="stat-grid">
+                    <div className="stat-card">
+                      <div className="stat-label">活跃会话</div>
+                      <div className="stat-value">{formatNumber(stats.total_active_sessions ?? 0)}</div>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-label">消息总数</div>
+                      <div className="stat-value">{formatNumber(stats.total_messages ?? 0)}</div>
+                      <div className="list-meta">
+                        用户 {formatNumber(stats.total_user_messages ?? 0)} · 助手 {formatNumber(stats.total_assistant_messages ?? 0)}
+                      </div>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-label">LLM 调用</div>
+                      <div className="stat-value">{formatNumber(stats.total_llm_calls ?? 0)}</div>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-label">工具调用</div>
+                      <div className="stat-value">{formatNumber(stats.total_tool_calls ?? 0)}</div>
+                    </div>
+                  </div>
+                  {Array.isArray(stats.by_date) && stats.by_date.length ? (
+                    <details style={{ marginTop: 10 }}>
+                      <summary className="muted" style={{ cursor: "pointer", fontSize: 12.5 }}>按日期明细（{stats.by_date.length} 天）</summary>
+                      <div className="card" style={{ overflowX: "auto", padding: 0, marginTop: 8 }}>
+                        <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 12 }}>
+                          <thead>
+                            <tr>
+                              {["日期", "活跃会话", "用户消息", "助手消息", "LLM 调用", "工具调用", "输入 Token", "输出 Token"].map((h) => (
+                                <th key={h} style={{ textAlign: "left", padding: "6px 10px", borderBottom: "0.5px solid var(--dsw-alias-border-l2)", whiteSpace: "nowrap" }}>{h}</th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {[...stats.by_date].reverse().map((row: any, idx: number) => (
+                              <tr key={row.date || idx}>
+                                <td style={{ padding: "5px 10px", borderBottom: "0.5px solid var(--dsw-alias-border-l1)", whiteSpace: "nowrap" }}>{row.date}</td>
+                                <td style={{ padding: "5px 10px", borderBottom: "0.5px solid var(--dsw-alias-border-l1)" }}>{formatNumber(row.active_sessions ?? 0)}</td>
+                                <td style={{ padding: "5px 10px", borderBottom: "0.5px solid var(--dsw-alias-border-l1)" }}>{formatNumber(row.user_messages ?? 0)}</td>
+                                <td style={{ padding: "5px 10px", borderBottom: "0.5px solid var(--dsw-alias-border-l1)" }}>{formatNumber(row.assistant_messages ?? 0)}</td>
+                                <td style={{ padding: "5px 10px", borderBottom: "0.5px solid var(--dsw-alias-border-l1)" }}>{formatNumber(row.llm_calls ?? 0)}</td>
+                                <td style={{ padding: "5px 10px", borderBottom: "0.5px solid var(--dsw-alias-border-l1)" }}>{formatNumber(row.tool_calls ?? 0)}</td>
+                                <td style={{ padding: "5px 10px", borderBottom: "0.5px solid var(--dsw-alias-border-l1)" }}>{formatNumber(row.prompt_tokens ?? 0)}</td>
+                                <td style={{ padding: "5px 10px", borderBottom: "0.5px solid var(--dsw-alias-border-l1)" }}>{formatNumber(row.completion_tokens ?? 0)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </details>
+                  ) : null}
+                </>
+              ) : null}
               <h3 style={{ fontSize: 14, fontWeight: 500, margin: "22px 0 8px" }}>按模型</h3>
               {Object.keys(byModel).length === 0 ? (
                 <div className="muted" style={{ fontSize: 13 }}>暂无数据</div>
@@ -2372,25 +2509,149 @@ function SecurityJsonEditor({ title, path }: { title: string; path: string }) {
   );
 }
 
+const SETTINGS_LANG_OPTIONS: Array<[string, string]> = [
+  ["zh", "简体中文"],
+  ["en", "English"],
+  ["ja", "日本語"],
+  ["ru", "Русский"],
+  ["pt-BR", "Português (Brasil)"],
+  ["id", "Bahasa Indonesia"],
+  ["vi", "Tiếng Việt"],
+];
+
+const TOOL_FIELD_LABELS_ZH: Record<string, string> = {
+  "Provider": "提供商（Provider）",
+  "API Key (optional)": "API Key（可选）",
+  "API Key": "API Key",
+  "Base URL": "Base URL",
+  "Endpoint": "接口地址",
+};
+
 export function SettingsPage({ version }: { version: string }) {
   const { data, loading, error, reload } = useLoad(async () => {
-    const [security, running, projectDir, checkpoints, tools] = await Promise.all([
+    const [security, running, projectDir, checkpoints, tools, language, uploadLimit, offload] = await Promise.all([
       qp.security(),
       qp.runningConfig().catch(() => null),
       qp.projectDirectory().catch(() => null),
       qp.checkpointsStatus().catch(() => null),
       qp.listTools().catch(() => [] as ToolInfo[]),
+      requestJson<any>("/settings/language").catch(() => null),
+      requestJson<any>("/settings/upload-limit").catch(() => null),
+      requestJson<any>("/settings/offload-policy").catch(() => null),
     ]);
-    return { security, running, projectDir, checkpoints, tools };
+    return {
+      security,
+      running,
+      projectDir,
+      checkpoints,
+      tools,
+      prefs: {
+        language: String(language?.language || "zh"),
+        uploadMax: uploadLimit?.upload_max_size_mb ?? null,
+        offload: String(offload?.default_action || "keep_foreground"),
+      },
+    };
   });
 
   const toolGuard = data?.security?.toolGuard as Record<string, unknown> | null;
   const sandbox = data?.security?.sandbox as Record<string, unknown> | null;
   const tools = data?.tools || [];
 
+  const [language, setLanguage] = useState("zh");
+  const [offload, setOffload] = useState("keep_foreground");
+  const [prefsReady, setPrefsReady] = useState(false);
+  const [prefsMsg, setPrefsMsg] = useState<string | null>(null);
+  useEffect(() => {
+    if (data?.prefs && !prefsReady) {
+      setLanguage(data.prefs.language);
+      setOffload(data.prefs.offload);
+      setPrefsReady(true);
+    }
+  }, [data, prefsReady]);
+
+  async function savePrefs() {
+    setPrefsMsg(null);
+    try {
+      const tasks: Array<Promise<unknown>> = [];
+      if (data?.prefs && language !== data.prefs.language) {
+        tasks.push(requestJson("/settings/language", { method: "PUT", body: { language } }));
+      }
+      if (data?.prefs && offload !== data.prefs.offload) {
+        tasks.push(requestJson("/settings/offload-policy", { method: "PUT", body: { default_action: offload } }));
+      }
+      if (!tasks.length) {
+        setPrefsMsg("没有需要保存的更改");
+        return;
+      }
+      await Promise.all(tasks);
+      setPrefsMsg("偏好已保存");
+      reload();
+    } catch (err) {
+      setPrefsMsg(`保存失败：${(err as Error).message}`);
+    }
+  }
+
+  const [toolConfigFor, setToolConfigFor] = useState<string | null>(null);
+  const [toolConfig, setToolConfig] = useState<Record<string, any>>({});
+  const [toolMsg, setToolMsg] = useState<string | null>(null);
+
+  async function openToolConfig(tool: ToolInfo, provider?: string) {
+    if (toolConfigFor === tool.name && !provider) {
+      setToolConfigFor(null);
+      return;
+    }
+    setToolMsg(null);
+    try {
+      const path = `/tools/${encodeURIComponent(tool.name)}/config${
+        provider ? `?provider=${encodeURIComponent(provider)}` : ""
+      }`;
+      const res = await requestJson<any>(path);
+      const raw = (res?.config && typeof res.config === "object" ? res.config : res) || {};
+      setToolConfig(raw && typeof raw === "object" ? raw : {});
+      setToolConfigFor(tool.name);
+    } catch (err) {
+      setToolMsg(`读取配置失败：${(err as Error).message}`);
+    }
+  }
+
+  async function changeToolConfigField(tool: ToolInfo, name: string, value: unknown) {
+    const next = { ...toolConfig, [name]: value };
+    setToolConfig(next);
+    if (name === "provider") {
+      try {
+        const res = await requestJson<any>(
+          `/tools/${encodeURIComponent(tool.name)}/config?provider=${encodeURIComponent(String(value))}`,
+        );
+        const raw = (res?.config && typeof res.config === "object" ? res.config : res) || {};
+        setToolConfig({ ...next, ...(raw && typeof raw === "object" ? raw : {}) });
+      } catch {
+        /* keep local value */
+      }
+    }
+  }
+
+  async function saveToolConfig(tool: ToolInfo) {
+    setToolMsg(null);
+    try {
+      await requestJson(`/tools/${encodeURIComponent(tool.name)}/config`, {
+        method: "POST",
+        body: { config: toolConfig },
+      });
+      setToolMsg(`已保存 ${toolDisplayName(tool.name)} 的配置`);
+      setToolConfigFor(null);
+      reload();
+    } catch (err) {
+      setToolMsg(`保存失败：${(err as Error).message}`);
+    }
+  }
+
+  const uploadMax = data?.prefs?.uploadMax;
+  const uploadLimitText =
+    uploadMax === null || uploadMax === undefined ? "无限制" : `${uploadMax} MB`;
+
   return (
     <div className="page">
-      <PageHeader title="运行与安全" subtitle="环境、沙箱、工具守卫与运行配置">
+      <PageHeader title="运行与安全" subtitle="环境、沙箱、工具守卫、系统偏好与运行配置">
         <button className="btn" onClick={reload}>
           <IconRefresh size={15} /> 刷新
         </button>
@@ -2429,6 +2690,47 @@ export function SettingsPage({ version }: { version: string }) {
                 </dl>
               </div>
 
+              <h3 style={{ fontSize: 14, fontWeight: 500, margin: "22px 0 8px" }}>系统偏好（/api/settings/*）</h3>
+              <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5, maxWidth: 360 }}>
+                  <span className="muted">语言偏好（用于内置技能与官方 Console，本前端界面固定为中文）</span>
+                  <select
+                    className="input"
+                    style={{ height: 32 }}
+                    value={language}
+                    disabled={!prefsReady}
+                    onChange={(e) => setLanguage(e.target.value)}
+                  >
+                    {SETTINGS_LANG_OPTIONS.map(([code, label]) => (
+                      <option key={code} value={code}>{label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5, maxWidth: 360 }}>
+                  <span className="muted">工具超时默认策略（offload-policy）</span>
+                  <select
+                    className="input"
+                    style={{ height: 32 }}
+                    value={offload}
+                    disabled={!prefsReady}
+                    onChange={(e) => setOffload(e.target.value)}
+                  >
+                    <option value="keep_foreground">保持前台运行（keep_foreground）</option>
+                    <option value="offload">达到期限后自动转为后台任务（offload）</option>
+                  </select>
+                </label>
+                <dl className="kv" style={{ margin: 0 }}>
+                  <dt>上传大小限制</dt>
+                  <dd>{uploadLimitText}</dd>
+                </dl>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <button className="btn primary small" disabled={!prefsReady} onClick={() => void savePrefs()}>
+                    <IconCheck size={13} /> 保存偏好
+                  </button>
+                  {prefsMsg ? <span className="muted" style={{ fontSize: 12.5 }}>{prefsMsg}</span> : null}
+                </div>
+              </div>
+
               <h3 style={{ fontSize: 14, fontWeight: 500, margin: "22px 0 8px" }}>安全配置（可编辑）</h3>
               <SecurityJsonEditor title="工具守卫（Tool Guard）" path="/config/security/tool-guard" />
               <SecurityJsonEditor title="沙箱（Sandbox）" path="/config/security/sandbox" />
@@ -2437,32 +2739,151 @@ export function SettingsPage({ version }: { version: string }) {
               <SecurityJsonEditor title="允许免认证主机" path="/config/security/allow-no-auth-hosts" />
 
               <h3 style={{ fontSize: 14, fontWeight: 500, margin: "22px 0 8px" }}>工具（{tools.length}）</h3>
+              {toolMsg ? <div className="muted" style={{ fontSize: 12.5, marginBottom: 8 }}>{toolMsg}</div> : null}
               <div className="card" style={{ paddingTop: 4, paddingBottom: 4 }}>
-                {tools.slice(0, 40).map((tool) => (
-                  <div className="list-row" key={tool.name}>
-                    <div className="list-main">
-                      <div className="list-title">
-                        <span>{tool.icon || "🔧"}</span>
-                        <span className="name">{tool.name}</span>
-                        {tool.enabled ? <span className="badge ok">启用</span> : <span className="badge">停用</span>}
+                {tools.slice(0, 80).map((tool: any) => {
+                  const configFields: any[] = Array.isArray(tool.config_fields) ? tool.config_fields : [];
+                  const fallbackFields = Object.keys(toolConfigFor === tool.name ? toolConfig : {}).map((name) => ({
+                    name,
+                    label: name,
+                    type: /key|secret|token|password/i.test(name) ? "password" : "text",
+                  }));
+                  const fields = configFields.length ? configFields : fallbackFields;
+                  const canConfig = !!tool.requires_config || configFields.length > 0;
+                  return (
+                    <div key={tool.name}>
+                      <div className="list-row">
+                        <div className="list-main">
+                          <div className="list-title">
+                            <span>{tool.icon || "🔧"}</span>
+                            <span className="name" title={tool.name}>{toolDisplayName(tool.name)}</span>
+                            {tool.enabled ? <span className="badge ok">启用</span> : <span className="badge">停用</span>}
+                            {tool.async_execution ? <span className="badge">异步执行</span> : null}
+                          </div>
+                          <div className="list-desc">{toolDescZh(tool.description)}</div>
+                        </div>
+                        <div className="list-side">
+                          {canConfig ? (
+                            <button className="btn small ghost" onClick={() => void openToolConfig(tool)}>
+                              {toolConfigFor === tool.name ? "收起配置" : "配置"}
+                            </button>
+                          ) : null}
+                          {tool.async_execution !== undefined ? (
+                            <label
+                              className="muted"
+                              style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11.5 }}
+                              title="开启后该工具会在后台异步执行，完成后自动回传结果"
+                            >
+                              异步
+                              <Toggle
+                                on={!!tool.async_execution}
+                                onChange={async (next) => {
+                                  try {
+                                    await requestJson(`/tools/${encodeURIComponent(tool.name)}/async-execution`, {
+                                      method: "PATCH",
+                                      body: { async_execution: next },
+                                    });
+                                    reload();
+                                  } catch (err) {
+                                    alert((err as Error).message);
+                                  }
+                                }}
+                              />
+                            </label>
+                          ) : null}
+                          <Toggle
+                            on={!!tool.enabled}
+                            onChange={async (next) => {
+                              try {
+                                await qp.toggleTool(tool.name, next);
+                                reload();
+                              } catch (err) {
+                                alert((err as Error).message);
+                              }
+                            }}
+                          />
+                        </div>
                       </div>
-                      <div className="list-desc">{toolDescZh(tool.description)}</div>
+                      {toolConfigFor === tool.name ? (
+                        <div className="card" style={{ margin: "2px 0 10px", display: "flex", flexDirection: "column", gap: 8 }}>
+                          <div className="card-title" style={{ margin: 0 }}>工具配置 · {toolDisplayName(tool.name)}</div>
+                          {fields.length === 0 ? (
+                            <div className="muted" style={{ fontSize: 12 }}>该工具没有可配置字段。</div>
+                          ) : (
+                            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 8 }}>
+                              {fields.map((field) => {
+                                const value = toolConfig[field.name];
+                                const label = TOOL_FIELD_LABELS_ZH[String(field.label || "")] || field.label || field.name;
+                                return (
+                                  <label key={field.name} style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5 }}>
+                                    <span className="muted">{label}{field.required ? " *" : ""}</span>
+                                    {field.type === "select" ? (
+                                      <select
+                                        className="input"
+                                        style={{ height: 32 }}
+                                        value={String(value ?? field.default ?? "")}
+                                        onChange={(e) => void changeToolConfigField(tool, field.name, e.target.value)}
+                                      >
+                                        {(Array.isArray(field.options) ? field.options : []).map((opt: any) => (
+                                          <option key={String(opt)} value={String(opt)}>{String(opt)}</option>
+                                        ))}
+                                      </select>
+                                    ) : field.type === "textarea" || field.type === "json" ? (
+                                      <textarea
+                                        className="input"
+                                        style={{ height: 70, padding: 8, fontFamily: "var(--ds-font-family-code)", fontSize: 12 }}
+                                        value={
+                                          typeof value === "string"
+                                            ? value
+                                            : JSON.stringify(value ?? field.default ?? {}, null, 2)
+                                        }
+                                        onChange={(e) => {
+                                          if (field.type === "json") {
+                                            try {
+                                              setToolConfig((prev) => ({ ...prev, [field.name]: JSON.parse(e.target.value) }));
+                                              return;
+                                            } catch {
+                                              /* keep editing as raw text below */
+                                            }
+                                          }
+                                          setToolConfig((prev) => ({ ...prev, [field.name]: e.target.value }));
+                                        }}
+                                      />
+                                    ) : (
+                                      <input
+                                        className="input"
+                                        style={{ height: 32 }}
+                                        type={field.type === "password" ? "password" : field.type === "number" ? "number" : "text"}
+                                        placeholder={field.placeholder || ""}
+                                        value={value ?? ""}
+                                        onChange={(e) =>
+                                          setToolConfig((prev) => ({
+                                            ...prev,
+                                            [field.name]:
+                                              field.type === "number"
+                                                ? e.target.value === "" ? null : Number(e.target.value)
+                                                : e.target.value,
+                                          }))
+                                        }
+                                      />
+                                    )}
+                                    {field.help ? <span className="muted" style={{ fontSize: 11 }}>{field.help}</span> : null}
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )}
+                          <div style={{ display: "flex", gap: 8 }}>
+                            <button className="btn primary small" onClick={() => void saveToolConfig(tool)}>
+                              <IconCheck size={13} /> 保存配置
+                            </button>
+                            <button className="btn small" onClick={() => setToolConfigFor(null)}>取消</button>
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
-                    <div className="list-side">
-                      <Toggle
-                        on={!!tool.enabled}
-                        onChange={async (next) => {
-                          try {
-                            await qp.toggleTool(tool.name, next);
-                            reload();
-                          } catch (err) {
-                            alert((err as Error).message);
-                          }
-                        }}
-                      />
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
                 {tools.length === 0 ? <div className="empty-state">没有工具</div> : null}
               </div>
 

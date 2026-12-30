@@ -40,6 +40,7 @@ const UsagePage = lazyNamed(loadPages, "UsagePage");
 const AcpPage = lazyNamed(loadMore, "AcpPage");
 const BackupPage = lazyNamed(loadMore, "BackupPage");
 const ChannelsPage = lazyNamed(loadMore, "ChannelsPage");
+const AccessControlPage = lazyNamed(loadMore, "AccessControlPage");
 const CommunityPage = lazyNamed(loadMore, "CommunityPage");
 const EnvPage = lazyNamed(loadMore, "EnvPage");
 const GitPage = lazyNamed(loadMore, "GitPage");
@@ -78,6 +79,7 @@ const PAGE_KEYS = new Set<string>([
   "pluginmarket",
   "mcp",
   "channels",
+  "access",
   "pawapps",
   "acp",
   "env",
@@ -549,6 +551,7 @@ export default function App() {
         {page === "terminal" ? <TerminalPage chatId={activeChatId} /> : null}
         {page === "git" ? <GitPage chatId={activeChatId} /> : null}
         {page === "channels" ? <ChannelsPage /> : null}
+        {page === "access" ? <AccessControlPage /> : null}
         {page === "memory" ? <MemoryPage agentId={agentId} /> : null}
         {page === "heartbeat" ? <HeartbeatPage /> : null}
         {page === "modes" ? <ModesPage /> : null}

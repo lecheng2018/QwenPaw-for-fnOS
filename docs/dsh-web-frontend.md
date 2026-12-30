@@ -1,6 +1,6 @@
 # dsh Web 风格对话前端（可选）
 
-[`dsh-web/`](../dsh-web) 是仓库附带的另一套 QwenPaw 对话前端（React 18 + Vite 6 + TypeScript，约 0.65 MB 源码，构建后 `dist/` 约 1.4 MB），以 dsh web 的视觉与信息架构重写，通过 QwenPaw 官方外挂机制 `QWENPAW_CONSOLE_STATIC_DIR` 替换 Console，不修改 QwenPaw 后端。
+[`dsh-web/`](../dsh-web) 是仓库附带的另一套 QwenPaw 对话前端（React 18 + Vite 6 + TypeScript，约 0.83 MB 源码，构建后 `dist/` 约 1.4 MB），以 dsh web 的视觉与信息架构重写，通过 QwenPaw 官方外挂机制 `QWENPAW_CONSOLE_STATIC_DIR` 替换 Console，不修改 QwenPaw 后端。
 
 本改动**新增 `dsh-web/` 源码、测试与说明文档**：未修改 `supervisor/`、`patches/`、`build.sh`、`manifest` 与管理台 `web/`，不影响当前发布链路。CI 新增独立的 `dsh-web` job（`npm ci` / `npm test` / `npm run build`），并把该 job 加入 `candidate` 的前置依赖。功能清单、构建与运行方式见 [dsh-web/README.md](../dsh-web/README.md)。
 
@@ -13,7 +13,7 @@
 | 宿主方式 B | `dsh-web/serve.mjs` 独立静态目录 + `/api` 反代（HTTP + SSE），默认仅监听 `127.0.0.1`；不经 fnOS 统一网关，不支持 WebSocket |
 | 子路径 | 前端 `index.html` 保留 QwenPaw 的三个 base-path 占位 token（`<base href="/" />`、`<meta name="qwenpaw-base-path" content="" />`、`window.__qpBase = "";`），由内核 `ConsoleIndexResponse` 按 `QWENPAW_BASE_PATH` 改写；资源引用为 Vite 相对路径 `./assets/...` |
 | 未验证 | 未在 fnOS Gateway + 真机入口下实测（本次未改动网关/内核启动参数）；本地以 QwenPaw `2.3.1.post1` 根路径验证页面、API、SSE |
-| 自动化保障 | `dsh-web/test/` 9 个回归用例 / 6 个测试文件（鉴权首登、文件切换竞态、会话切换清理、缓存分叉目标、Loop 模式发送前缀、上下文用量弹层、QQ 会话身份重连/发送、刷新后已用计时锚定）；CI `dsh-web` job 执行依赖安装、单元测试、类型检查与构建 |
+| 自动化保障 | `dsh-web/test/` 14 个回归用例 / 7 个测试文件（鉴权首登、文件切换竞态、会话切换清理、缓存分叉目标、Loop 模式发送前缀与自定义 Loop 选择、上下文用量弹层、QQ 会话身份重连/发送、刷新后已用计时锚定、中文标签映射）；CI `dsh-web` job 执行依赖安装、单元测试、类型检查与构建 |
 
 ## 若后续要接入随包（建议拆分实施）
 
