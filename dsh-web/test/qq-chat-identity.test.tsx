@@ -105,6 +105,43 @@ describe("Non-console chat identity", () => {
     expect(mocks.reconnectChat.mock.calls[0][0]).toEqual(QQ_IDENTITY);
   });
 
+  it("keeps the elapsed timer anchored to the server turn start after refresh", async () => {
+    const startedAt = new Date(Date.now() - 92_000).toISOString();
+    mocks.reconnectChat.mockImplementationOnce(
+      async (session: any, _signal: AbortSignal, onEvent: (ev: any) => void) => {
+        onEvent({
+          object: "response",
+          id: "r-old",
+          status: "in_progress",
+          created_at: startedAt,
+          output: [],
+          session_id: session.session_id,
+        });
+        // Keep the stream open: the turn is still running.
+        await new Promise<void>(() => {});
+        return { runId: "run-old" };
+      },
+    );
+    const { unmount } = render(
+      <ChatPage
+        agentId="default"
+        chat={QQ_CHAT}
+        agents={[]}
+        onChatCreated={vi.fn()}
+        onRefreshChats={vi.fn()}
+        rightOpen={false}
+        onToggleRight={vi.fn()}
+      />,
+    );
+
+    // 92s in: shown as "1 分 32 秒" (allow the 1s tick to drift into 93s).
+    await waitFor(() => {
+      const status = document.querySelector(".composer-status")?.textContent || "";
+      expect(status).toMatch(/已用 1 分 (3[23]) 秒/);
+    });
+    unmount();
+  });
+
   it("sends follow-up messages with the QQ chat identity and expected_chat_id", async () => {
     render(
       <ChatPage

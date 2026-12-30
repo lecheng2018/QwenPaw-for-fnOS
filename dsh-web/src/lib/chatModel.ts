@@ -59,6 +59,8 @@ export interface ChatProjection {
   /** True once a terminal `response` status was observed. */
   finished: boolean;
   responseStatus: string | null;
+  /** Wall-clock start of the current/last turn (ms), used for the live "已用" timer. */
+  turnStartedAt?: number | null;
 }
 
 export function emptyProjection(): ChatProjection {
@@ -69,6 +71,7 @@ export function emptyProjection(): ChatProjection {
     error: null,
     finished: false,
     responseStatus: null,
+    turnStartedAt: null,
   };
 }
 
@@ -206,6 +209,7 @@ export function projectHistory(messages: unknown[]): ChatProjection {
   // Reasoning is attached to the assistant message that precedes it, but
   // never across a user turn boundary.
   let lastAssistant: AssistantItem | null = null;
+  let lastUserTs: number | null = null;
 
   for (const raw of messages) {
     if (!raw || typeof raw !== "object") continue;
@@ -227,6 +231,7 @@ export function projectHistory(messages: unknown[]): ChatProjection {
         ...(ts ? { ts } : {}),
       });
       lastAssistant = null;
+      if (ts) lastUserTs = ts;
       continue;
     }
 
@@ -317,6 +322,9 @@ export function projectHistory(messages: unknown[]): ChatProjection {
       }
     }
   }
+  // Best-effort fallback for a running chat loaded from history before the
+  // reconnect replay supplies the authoritative response.created_at.
+  proj.turnStartedAt = lastUserTs;
   return proj;
 }
 
@@ -402,6 +410,10 @@ export function applyStreamEvent(state: StreamFoldState, ev: any): void {
   if (ev.object === "response") {
     const status = String(ev.status || "");
     state.responseStatus = status;
+    if (ev.created_at) {
+      const started = typeof ev.created_at === "number" ? ev.created_at : Date.parse(String(ev.created_at));
+      if (!Number.isNaN(started)) state.turnStartedAt = started;
+    }
     if (status === "completed" || status === "failed" || status === "cancelled") {
       state.finished = true;
       for (const item of state.items) {

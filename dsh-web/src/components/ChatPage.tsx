@@ -324,6 +324,7 @@ function snapshot(fold: StreamFoldState, prev?: ChatProjection): ChatProjection 
     error: fold.error,
     finished: fold.finished,
     responseStatus: fold.responseStatus,
+    turnStartedAt: fold.turnStartedAt ?? null,
   };
 }
 
@@ -633,6 +634,16 @@ const MessageItemView = memo(function MessageItemView({
   );
 });
 
+function formatElapsed(sec: number): string {
+  const total = Math.max(0, Math.floor(sec));
+  if (total < 60) return `${total}s`;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h} 小时 ${m} 分`;
+  return s > 0 ? `${m} 分 ${s} 秒` : `${m} 分`;
+}
+
 function formatDurationMs(ms: number): string {
   const total = Math.max(0, Math.round(ms / 1000));
   const h = Math.floor(total / 3600);
@@ -826,7 +837,7 @@ export function ChatPage(props: ChatPageProps) {
 
   const [projection, setProjection] = useState<ChatProjection>(emptyProjection);
   const [streaming, setStreaming] = useState(false);
-  const [streamingElapsed, setStreamingElapsed] = useState(0);
+  const [nowTs, setNowTs] = useState(() => Date.now());
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
@@ -878,6 +889,7 @@ export function ChatPage(props: ChatPageProps) {
   const lastFlushRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const localStreamStartRef = useRef<number | null>(null);
 
   chatRef.current = chat;
 
@@ -918,18 +930,21 @@ export function ChatPage(props: ChatPageProps) {
   }, []);
 
   // Live elapsed counter shown while waiting for / receiving a response.
+  // It is anchored to the turn's real start time (response.created_at from
+  // the server / last user message timestamp), so refreshing a running chat
+  // continues from the actual elapsed time instead of restarting at 0s.
   useEffect(() => {
-    if (!streaming) {
-      setStreamingElapsed(0);
-      return;
-    }
-    const startedAt = Date.now();
-    setStreamingElapsed(0);
-    const timer = window.setInterval(() => {
-      setStreamingElapsed(Math.floor((Date.now() - startedAt) / 1000));
-    }, 1000);
+    if (!streaming) return;
+    setNowTs(Date.now());
+    const timer = window.setInterval(() => setNowTs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [streaming]);
+  const elapsedBase = streaming
+    ? projection.turnStartedAt ?? localStreamStartRef.current
+    : null;
+  const streamingElapsed = elapsedBase
+    ? Math.max(0, Math.floor((nowTs - elapsedBase) / 1000))
+    : 0;
 
   useEffect(() => {
     if (stickRef.current) scrollToBottom();
@@ -947,6 +962,7 @@ export function ChatPage(props: ChatPageProps) {
     if (ctrl) ctrl.abort();
     abortRef.current = null;
     streamingRef.current = false;
+    localStreamStartRef.current = null;
     // Never leave the previous chat's transcript under the new title: reset
     // the fold synchronously before loading (and keep it empty on failure).
     foldRef.current = createStreamFold(emptyProjection());
@@ -1406,6 +1422,8 @@ export function ChatPage(props: ChatPageProps) {
     abortRef.current = controller;
     streamingRef.current = true;
     activeStreamChatRef.current = target.id;
+    localStreamStartRef.current = Date.now();
+    setNowTs(Date.now());
     setStreaming(true);
     setError(null);
     stickRef.current = true;
@@ -2022,7 +2040,7 @@ export function ChatPage(props: ChatPageProps) {
         <div className="composer-status" aria-live="polite">
           <span className="cs-spark" aria-hidden="true">✦</span>
           <span>{streamingAnswering ? "正在生成" : "正在思考"}</span>
-          <span className="cs-time">已用 {streamingElapsed}s</span>
+          <span className="cs-time">已用 {formatElapsed(streamingElapsed)}</span>
         </div>
       ) : null}
       <div className="composer-card">
