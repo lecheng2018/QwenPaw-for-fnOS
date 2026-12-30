@@ -20,6 +20,7 @@
 ```bash
 cd dsh-web
 npm ci
+npm test             # vitest（jsdom + React Testing Library）
 npm run build        # tsc --noEmit && vite build → dist/
 ```
 
@@ -65,6 +66,16 @@ node serve.mjs
 - 默认仅监听 `127.0.0.1`；`HOST=0.0.0.0` 会暴露到局域网，请自行评估。
 - 代理通过回环访问 QwenPaw，而回环属于 QwenPaw 的免鉴权白名单；`DSH_WEB_ASSUME_NO_AUTH=1` 只是让 SPA 跳过登录门（`/api/auth/status` 返回 `enabled:false`）。**公网/多用户场景不要这样做**，改用 QwenPaw 自身鉴权入口或由上游改写其状态。
 - 可用环境变量：`PORT`、`HOST`、`DSH_WEB_DIST`、`QWENPAW_UPSTREAM`、`QWENPAW_UPSTREAM_BASE`、`DSH_WEB_ASSUME_NO_AUTH`。
+
+## 测试
+
+`npm test` 使用 Vitest（jsdom + React Testing Library）运行 `test/` 下的回归：
+
+- `app-auth.test.tsx`：开启鉴权且无本地令牌时显示登录页，而不是停在「正在连接…」；
+- `files-panel.test.tsx`：快速切换文件时丢弃迟到的旧读取，保存使用当前文件的路径 / 内容 / ETag；
+- `chat-history-switch.test.tsx`：切换会话后加载失败不保留上一会话消息；缓存命中时恢复该会话自己的 `lastTurnId`，分叉目标正确。
+
+CI（`.github/workflows/ci.yml` 的 `dsh-web` job）会执行 `npm ci`、`npm test`、`npm run build` 并校验构建产物里的 base-path 占位 token。
 
 ## 目录结构
 

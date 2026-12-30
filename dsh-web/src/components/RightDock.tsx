@@ -17,13 +17,15 @@ import {
   IconX,
 } from "./Icons";
 
+type LoadedFile = FileContent & { loadedPath: string };
+
 export function FilesPanel({ onClose }: { onClose?: () => void }) {
   const [path, setPath] = useState("");
   const [page, setPage] = useState<DirectoryPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<TreeEntry | null>(null);
-  const [file, setFile] = useState<FileContent | null>(null);
+  const [file, setFile] = useState<LoadedFile | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -31,6 +33,8 @@ export function FilesPanel({ onClose }: { onClose?: () => void }) {
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const uploadRef = useRef<HTMLInputElement | null>(null);
+  // Monotonic generation for file reads; stale responses are discarded.
+  const fileSeqRef = useRef(0);
 
   async function uploadFiles(files: FileList | null) {
     if (!files || !files.length) return;
@@ -77,28 +81,41 @@ export function FilesPanel({ onClose }: { onClose?: () => void }) {
 
   async function openEntry(entry: TreeEntry) {
     if (entry.kind === "directory") {
+      fileSeqRef.current += 1;
       setSelected(null);
       setFile(null);
+      setEditing(false);
+      setDraft("");
+      setFileLoading(false);
       void load(entry.path);
       return;
     }
+    const seq = ++fileSeqRef.current;
     setSelected(entry);
     setFile(null);
     setEditing(false);
+    setDraft("");
     setSaveMsg(null);
+    setError(null);
     setFileLoading(true);
     try {
       const content = await qp.fileContent(entry.path);
-      setFile(content);
+      // A newer file was opened while this read was in flight: discard it so
+      // the editor never mixes another file's path/etag with this content.
+      if (fileSeqRef.current !== seq) return;
+      setFile({ ...content, loadedPath: entry.path });
       setDraft(content.content || "");
     } catch (err) {
+      if (fileSeqRef.current !== seq) return;
       setError((err as Error).message || "读取文件失败");
     } finally {
-      setFileLoading(false);
+      if (fileSeqRef.current === seq) setFileLoading(false);
     }
   }
 
   const entries = page?.entries || [];
+  // The loaded file must belong to the currently selected entry.
+  const activeFile = file && selected && file.loadedPath === selected.path ? file : null;
   const isMarkdown = selected?.name.match(/\.(md|markdown)$/i);
 
   return (
@@ -186,16 +203,30 @@ export function FilesPanel({ onClose }: { onClose?: () => void }) {
             {editing ? (
               <button
                 className="btn small primary"
-                disabled={saving}
+                disabled={saving || !activeFile}
                 onClick={async () => {
+                  if (!activeFile) return;
+                  const seq = fileSeqRef.current;
+                  const targetPath = activeFile.loadedPath;
+                  const targetEtag = activeFile.etag;
+                  const contentToSave = draft;
                   setSaving(true);
                   setSaveMsg(null);
                   try {
-                    const saved = await qp.saveFile(selected.path, draft, file?.etag);
-                    setFile({ ...(file || { content: draft }), ...(saved || {}), content: draft });
+                    const saved = await qp.saveFile(targetPath, contentToSave, targetEtag);
+                    // The user switched files while the save was in flight:
+                    // do not touch the newly selected file's state.
+                    if (fileSeqRef.current !== seq) return;
+                    setFile({
+                      ...activeFile,
+                      ...(saved || {}),
+                      loadedPath: targetPath,
+                      content: contentToSave,
+                    });
                     setEditing(false);
                     setSaveMsg("已保存");
                   } catch (err) {
+                    if (fileSeqRef.current !== seq) return;
                     setSaveMsg(`保存失败：${(err as Error).message}`);
                   } finally {
                     setSaving(false);
@@ -207,9 +238,10 @@ export function FilesPanel({ onClose }: { onClose?: () => void }) {
             ) : (
               <button
                 className="btn ghost small"
-                disabled={!file}
+                disabled={!activeFile || fileLoading}
                 onClick={() => {
-                  setDraft(file?.content || "");
+                  if (!activeFile) return;
+                  setDraft(activeFile.content || "");
                   setEditing(true);
                 }}
               >
@@ -217,7 +249,7 @@ export function FilesPanel({ onClose }: { onClose?: () => void }) {
               </button>
             )}
             {editing ? (
-              <button className="btn ghost small" onClick={() => { setEditing(false); setDraft(file?.content || ""); }}>
+              <button className="btn ghost small" onClick={() => { setEditing(false); setDraft(activeFile?.content || ""); }}>
                 取消
               </button>
             ) : (
@@ -233,7 +265,7 @@ export function FilesPanel({ onClose }: { onClose?: () => void }) {
           </div>
           <div className="file-preview-body">
             {fileLoading ? <div className="empty-state">读取中…</div> : null}
-            {file && editing ? (
+            {activeFile && editing ? (
               <textarea
                 className="input"
                 style={{ width: "100%", height: "100%", minHeight: 240, padding: 10, fontFamily: "var(--ds-font-family-code)", fontSize: 12.5, lineHeight: 1.55, resize: "none" }}
@@ -241,14 +273,14 @@ export function FilesPanel({ onClose }: { onClose?: () => void }) {
                 spellCheck={false}
                 onChange={(e) => setDraft(e.target.value)}
               />
-            ) : file ? (
+            ) : activeFile ? (
               isMarkdown ? (
                 <div
                   className="md-body"
-                  dangerouslySetInnerHTML={{ __html: renderMarkdown(file.content || "") }}
+                  dangerouslySetInnerHTML={{ __html: renderMarkdown(activeFile.content || "") }}
                 />
               ) : (
-                <pre>{file.content}</pre>
+                <pre>{activeFile.content}</pre>
               )
             ) : null}
           </div>

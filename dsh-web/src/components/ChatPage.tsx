@@ -25,6 +25,7 @@ import {
   applyStreamEvent,
   createStreamFold,
   emptyProjection,
+  lastTurnIdOf,
   projectHistory,
   type ChatItem,
   type ChatProjection,
@@ -614,20 +615,25 @@ export function ChatPage(props: ChatPageProps) {
     if (ctrl) ctrl.abort();
     abortRef.current = null;
     streamingRef.current = false;
+    // Never leave the previous chat's transcript under the new title: reset
+    // the fold synchronously before loading (and keep it empty on failure).
+    foldRef.current = createStreamFold(emptyProjection());
+    latestProjRef.current = emptyProjection();
+    setProjection(emptyProjection());
+    setStreaming(false);
+    setApprovals([]);
+    setHistoryCursor(null);
+    setHistoryHasMore(false);
+    setOlderError(null);
+    setLastTurnId(null);
 
     if (!chat) {
-      foldRef.current = createStreamFold(emptyProjection());
-      latestProjRef.current = emptyProjection();
-      setProjection(emptyProjection());
-      setStreaming(false);
-      setApprovals([]);
       setLoadingHistory(false);
       return;
     }
 
     let cancelled = false;
     setLoadingHistory(true);
-    setApprovals([]);
     (async () => {
       try {
         const cached = historyCache.get(chat.id);
@@ -646,7 +652,11 @@ export function ChatPage(props: ChatPageProps) {
           setLoadingHistory(false);
           setHistoryCursor(history.history?.next_before || null);
           setHistoryHasMore(!!history.history?.has_more);
+          setLastTurnId(lastTurnIdOf(history.messages || []));
           void refreshApprovals(chat);
+          if (history.status === "running" || chat.status === "running") {
+            void runStream(chat, null, null);
+          }
           return;
         }
         const history = await qp.getChat(chat.id);
@@ -656,15 +666,7 @@ export function ChatPage(props: ChatPageProps) {
         setHistoryCursor(history.history?.next_before || null);
         setHistoryHasMore(!!history.history?.has_more);
         setOlderError(null);
-        // Remember the newest forkable turn boundary carried in message metadata.
-        let turn: string | null = null;
-        for (const msg of history.messages || []) {
-          const meta = (msg as any)?.metadata;
-          const pos = meta?.qwenpaw_transcript_position;
-          if (pos && typeof pos.turn_id === "string") turn = pos.turn_id;
-          if (typeof (msg as any)?.turn_id === "string") turn = (msg as any).turn_id;
-        }
-        setLastTurnId(turn);
+        setLastTurnId(lastTurnIdOf(history.messages || []));
         if (history.context_state?.usage) {
           proj.usage = (history.context_state.usage.usage as Record<string, unknown>) || null;
           proj.contextUsage =
@@ -1855,6 +1857,11 @@ export function ChatPage(props: ChatPageProps) {
               <span className="hero-badge">预览版</span>
             </div>
             <p className="hero-tagline">懂你所需，伴你左右</p>
+            {error || projection.error ? (
+              <div className="chat-error" style={{ marginBottom: 12 }}>
+                {projection.error || error}
+              </div>
+            ) : null}
             {composerNode}
           </div>
         </div>

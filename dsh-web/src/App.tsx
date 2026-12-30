@@ -265,7 +265,10 @@ export default function App() {
       const auth = await qp.authStatus().catch(() => ({ enabled: false }));
       if (auth.enabled) {
         if (!getApiToken()) {
+          // Mark the boot as finished so the login screen (not the
+          // "正在连接…" splash) is rendered while needLogin is true.
           setNeedLogin(true);
+          setBooted(true);
           return;
         }
         try {
@@ -273,6 +276,7 @@ export default function App() {
         } catch (err) {
           if ((err as { status?: number }).status === 401) {
             setNeedLogin(true);
+            setBooted(true);
             return;
           }
         }

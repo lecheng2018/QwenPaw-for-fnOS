@@ -143,6 +143,22 @@ function tsOfMessage(m: Record<string, any>): number | undefined {
   return undefined;
 }
 
+/** Newest forkable turn boundary carried in message metadata. */
+export function lastTurnIdOf(messages: unknown[]): string | null {
+  let turn: string | null = null;
+  if (!Array.isArray(messages)) return null;
+  for (const raw of messages) {
+    if (!raw || typeof raw !== "object") continue;
+    const m = raw as Record<string, any>;
+    const meta = m.metadata;
+    const pos =
+      meta && typeof meta === "object" ? meta.qwenpaw_transcript_position : null;
+    if (pos && typeof pos.turn_id === "string") turn = pos.turn_id;
+    if (typeof m.turn_id === "string") turn = m.turn_id;
+  }
+  return turn;
+}
+
 export function projectHistory(messages: unknown[]): ChatProjection {
   const proj = emptyProjection();
   if (!Array.isArray(messages)) return proj;
