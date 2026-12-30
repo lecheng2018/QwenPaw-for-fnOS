@@ -893,6 +893,7 @@ export function ChatPage(props: ChatPageProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const localStreamStartRef = useRef<number | null>(null);
+  const runTokenRef = useRef(0);
 
   chatRef.current = chat;
 
@@ -988,6 +989,7 @@ export function ChatPage(props: ChatPageProps) {
     const ctrl = abortRef.current;
     if (ctrl) ctrl.abort();
     abortRef.current = null;
+    runTokenRef.current += 1;
     streamingRef.current = false;
     localStreamStartRef.current = null;
     // Never leave the previous chat's transcript under the new title: reset
@@ -1441,6 +1443,7 @@ export function ChatPage(props: ChatPageProps) {
     userAttachments?: UserAttachment[],
   ) {
     const fold = foldRef.current;
+    const runToken = ++runTokenRef.current;
     if (userText !== null) {
       appendUserMessage(fold, userText, userAttachments);
     }
@@ -1495,12 +1498,43 @@ export function ChatPage(props: ChatPageProps) {
       if (!fold.finished && !controller.signal.aborted) {
         for (let attempt = 0; attempt < 2 && !fold.finished; attempt += 1) {
           await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
-          if (controller.signal.aborted) break;
+          if (controller.signal.aborted || runTokenRef.current !== runToken) break;
           try {
             await qp.reconnectChat(chatIdentity, controller.signal, onEvent);
           } catch {
             /* keep trying until attempts exhausted */
           }
+        }
+      }
+      // Reconnect found no live run (it may have just finished): pull the
+      // persisted history once so the latest output is not left missing.
+      if (
+        !fold.finished &&
+        !fold.error &&
+        content === null &&
+        !controller.signal.aborted &&
+        runTokenRef.current === runToken
+      ) {
+        try {
+          const hist = await qp.getChat(target.id);
+          if (runTokenRef.current === runToken && !controller.signal.aborted) {
+            historyCache.set(target.id, { ts: Date.now(), history: hist });
+            const proj = projectHistory(hist.messages || []);
+            if (hist.context_state?.usage) {
+              proj.usage = (hist.context_state.usage.usage as Record<string, unknown>) || null;
+              proj.contextUsage =
+                (hist.context_state.usage.context_usage as Record<string, unknown>) || null;
+            }
+            foldRef.current = createStreamFold(proj);
+            latestProjRef.current = proj;
+            setProjection(proj);
+            setHistoryCursor(hist.history?.next_before || null);
+            setHistoryHasMore(!!hist.history?.has_more);
+            setLastTurnId(lastTurnIdOf(hist.messages || []));
+            setError(null);
+          }
+        } catch {
+          /* keep the current projection */
         }
       }
     } catch (err) {
@@ -1514,7 +1548,7 @@ export function ChatPage(props: ChatPageProps) {
         if (transient && !controller.signal.aborted) {
           for (let attempt = 0; attempt < 2 && !fold.finished; attempt += 1) {
             await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
-            if (controller.signal.aborted) break;
+            if (controller.signal.aborted || runTokenRef.current !== runToken) break;
             try {
               await qp.reconnectChat(chatIdentity, controller.signal, onEvent);
               resumed = true;
@@ -1530,16 +1564,7 @@ export function ChatPage(props: ChatPageProps) {
         }
       }
     } finally {
-      flushNow();
       historyCache.delete(target.id);
-      if (pendingModelRef.current) {
-        setSessionModel({ ...pendingModelRef.current });
-        setPendingModel(null);
-        pendingModelRef.current = null;
-      }
-      setPendingThinking(null);
-      pendingThinkingRef.current = null;
-      streamingRef.current = false;
       // Persist a pre-chat approval override under the new chat id.
       try {
         const pendingApproval = sessionStorage.getItem("qp-pending-approval");
@@ -1550,29 +1575,42 @@ export function ChatPage(props: ChatPageProps) {
       } catch {
         /* ignore storage failures */
       }
-      // Reconcile the selector with the server's persisted session model.
-      if (target?.id) {
-        const targetId = target.id;
-        qp.getSessionThinking(targetId)
-          .then((view) => {
-            if (streamingRef.current) return;
-            if (view.provider_id && view.model) {
-              setSessionModel({
-                provider_id: String(view.provider_id),
-                model: String(view.model),
-                model_name: view.model_name ? String(view.model_name) : undefined,
-              });
-            } else {
-              setSessionModel(null);
-            }
-            setDecisionModelConfigured(view.decision_model_configured === true);
-            setThinkingView(view);
-          })
-          .catch(() => undefined);
+      // A newer run for another chat may have started while this stream was
+      // winding down; only the latest run may clear the live state.
+      if (runTokenRef.current === runToken) {
+        flushNow();
+        if (pendingModelRef.current) {
+          setSessionModel({ ...pendingModelRef.current });
+          setPendingModel(null);
+          pendingModelRef.current = null;
+        }
+        setPendingThinking(null);
+        pendingThinkingRef.current = null;
+        streamingRef.current = false;
+        // Reconcile the selector with the server's persisted session model.
+        if (target?.id) {
+          const targetId = target.id;
+          qp.getSessionThinking(targetId)
+            .then((view) => {
+              if (streamingRef.current) return;
+              if (view.provider_id && view.model) {
+                setSessionModel({
+                  provider_id: String(view.provider_id),
+                  model: String(view.model),
+                  model_name: view.model_name ? String(view.model_name) : undefined,
+                });
+              } else {
+                setSessionModel(null);
+              }
+              setDecisionModelConfigured(view.decision_model_configured === true);
+              setThinkingView(view);
+            })
+            .catch(() => undefined);
+        }
+        abortRef.current = null;
+        activeStreamChatRef.current = null;
+        setStreaming(false);
       }
-      abortRef.current = null;
-      activeStreamChatRef.current = null;
-      setStreaming(false);
       onRefreshChats();
     }
   }
