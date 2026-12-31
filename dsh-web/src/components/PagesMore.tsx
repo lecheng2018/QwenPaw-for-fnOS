@@ -121,9 +121,20 @@ export function TerminalPage({ chatId }: { chatId: string | null }) {
         /* ignore */
       }
       termRef.current = null;
+      fitRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Esc 键退出全屏。
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFullscreen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [fullscreen]);
 
   const loadList = useCallback(async () => {
     try {
@@ -244,7 +255,7 @@ export function TerminalPage({ chatId }: { chatId: string | null }) {
   return (
     <div className={`page ${fullscreen ? "terminal-fullscreen" : ""}`}>
       <PageHeader title="终端" subtitle={`xterm.js 真实 shell · 分组 ${groupRef.current}`}>
-        <button className="btn" onClick={() => setFullscreen((v) => !v)}>
+        <button className="btn" aria-pressed={fullscreen} onClick={() => setFullscreen((v) => !v)}>
           {fullscreen ? "退出全屏" : "全屏"}
         </button>
         <button className="btn" onClick={() => void loadList()}>
@@ -296,6 +307,8 @@ export function TerminalPage({ chatId }: { chatId: string | null }) {
         </div>
         <div
           ref={containerRef}
+          role="log"
+          aria-label="终端输出"
           style={{
             flex: 1,
             minHeight: 300,
@@ -1894,6 +1907,16 @@ const MEMORY_COMPONENT_ZH: Record<string, string> = {
   keyword_index: "关键词索引",
 };
 
+// 记忆文件路径安全校验：只允许工作区相对路径。
+// 拒绝绝对路径（以 / 或 \ 开头，或 Windows 盘符 C:\ / C:/ 形式），
+// 并拒绝任何包含 .. 路径段的路径（防止 ../.. 目录穿越）。
+function isSafeMemoryPath(p: string): boolean {
+  if (!p) return false;
+  if (p.startsWith("/") || p.startsWith("\\")) return false;
+  if (/^[A-Za-z]:/.test(p)) return false;
+  return !p.split(/[/\\]/).some((seg) => seg === "..");
+}
+
 export function MemoryPage({ agentId }: { agentId: string }) {
   const { data, loading, error, reload } = useLoad(async () => {
     const [files, runtime, status] = await Promise.all([
@@ -1921,12 +1944,17 @@ export function MemoryPage({ agentId }: { agentId: string }) {
 
   function memoryFilePath(file: any): string {
     // The API expects the workspace-relative filename; file.path may be absolute.
-    return String(file?.filename || file?.path || "");
+    // 非法路径（绝对路径 / .. 穿越）一律返回空串，由调用方拦截并提示。
+    const p = String(file?.filename || file?.path || "");
+    return isSafeMemoryPath(p) ? p : "";
   }
 
   async function open(file: any) {
     const path = memoryFilePath(file);
-    if (!path) return;
+    if (!path || !isSafeMemoryPath(path)) {
+      setMessage("非法记忆文件路径");
+      return;
+    }
     const seq = ++memoryOpenSeqRef.current;
     memorySelectedRef.current = path;
     setSelected(path);
@@ -1946,6 +1974,10 @@ export function MemoryPage({ agentId }: { agentId: string }) {
 
   async function save() {
     if (!selected) return;
+    if (!isSafeMemoryPath(selected)) {
+      setMessage("非法记忆文件路径");
+      return;
+    }
     try {
       await request(`/workspace/memory/${encodeURIComponent(selected)}`, {
         method: "PUT",
@@ -3306,6 +3338,11 @@ export function BackupPage() {
     };
   }, []);
 
+  // 活跃任务切换（新 job_id 出现）时清空旧任务的事件流，避免混入新任务。
+  useEffect(() => {
+    setJobEvents([]);
+  }, [activeJob?.job_id || activeJob?.id]);
+
   // Subscribe to the backup job SSE progress stream while a job is active.
   useEffect(() => {
     const jobId = activeJob?.job_id || activeJob?.id;
@@ -3499,6 +3536,10 @@ export function BackupPage() {
     }
   }
 
+  const activeJobStatus = String(activeJob?.status || "");
+  // 已完成 / 失败 / 取消的任务不再视为「进行中」。
+  const activeJobFinished = ["completed", "failed", "cancelled"].includes(activeJobStatus);
+
   return (
     <div className="page">
       <PageHeader title="备份与恢复" subtitle="工作区 / 全局配置 / 密钥 / 技能池归档（/api/backups）">
@@ -3535,7 +3576,7 @@ export function BackupPage() {
           {message ? <div className="muted" style={{ fontSize: 12.5, marginBottom: 8 }}>{message}</div> : null}
           {activeJob ? (
             <div className="card" style={{ marginBottom: 12 }}>
-              <div className="card-title">进行中的备份任务</div>
+              <div className="card-title">{activeJobFinished ? "备份任务" : "进行中的备份任务"}</div>
               <div className="list-meta">
                 {activeJob.job_id || activeJob.id} · 状态 {backupStatusLabel(activeJob.status) || "—"} · 阶段 {backupPhaseLabel(activeJob.phase) || "—"}
                 {typeof activeJob.percent === "number"

@@ -528,16 +528,9 @@ export function CronPage() {
         setLoading(false);
         const statePairs = await Promise.all(
           items.map(async (job) => {
-            const [st, history] = await Promise.all([
-              qp.cronState(job.id).catch(() => null),
-              qp.cronHistory(job.id).catch(() => null),
-            ]);
-            const merged: any = { ...(st || {}) };
-            if (!merged.last_run_at && Array.isArray(history) && history.length) {
-              merged.last_run_at = history[0]?.run_at || null;
-              merged.last_status = history[0]?.status || null;
-            }
-            return [job.id, merged] as const;
+            // 初始加载只请求 cronState；cronHistory 由卡片展开时按需拉取（toggleExpand）
+            const st = await qp.cronState(job.id).catch(() => null);
+            return [job.id, st] as const;
           }),
         );
         if (cancelled) return;
@@ -1252,6 +1245,9 @@ export function ModelsPage() {
   }
 
   async function setAllInPool(providerId: string, selected: boolean) {
+    if (!selected && !window.confirm("确认清空该提供商的模型池？")) {
+      return;
+    }
     try {
       await requestJson(`/models/${encodeURIComponent(providerId)}/pool/selection`, {
         method: "PUT",
@@ -1723,6 +1719,7 @@ function LocalModelsPanel() {
   useEffect(() => {
     void load();
     const timer = window.setInterval(async () => {
+      if (document.hidden) return; // 页面不可见时跳过轮询
       try {
         const p = await requestJson<any>("/local-models/models/download");
         setProgress(p);
