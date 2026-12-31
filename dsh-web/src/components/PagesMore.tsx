@@ -313,12 +313,17 @@ export function TerminalPage({ chatId }: { chatId: string | null }) {
 
 /* ===================================================================== git */
 
+// 明确的 diff 视图类型：file diff 与 commit diff 走不同接口，不能复用同一个字符串状态。
+type DiffView =
+  | { kind: "file"; path: string; staged?: boolean }
+  | { kind: "commit"; sha: string };
+
 export function GitPage({ chatId }: { chatId: string | null }) {
   const [status, setStatus] = useState<any>(null);
   const [branches, setBranches] = useState<any[]>([]);
   const [log, setLog] = useState<any[]>([]);
   const [diff, setDiff] = useState<string>("");
-  const [diffPath, setDiffPath] = useState<string>("");
+  const [diffView, setDiffView] = useState<DiffView | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [checkpoints, setCheckpoints] = useState<any>(null);
@@ -358,11 +363,13 @@ export function GitPage({ chatId }: { chatId: string | null }) {
     void reload();
   }, [reload]);
 
-  async function viewDiff(file: any) {
-    setDiffPath(file.path);
+  async function viewDiff(view: DiffView) {
+    setDiffView(view);
     try {
       const res = await request<{ diff?: string }>(
-        `/workspace/git/diff?path=${encodeURIComponent(file.path)}${file.staged ? "&staged=true" : ""}`,
+        view.kind === "file"
+          ? `/workspace/git/diff?path=${encodeURIComponent(view.path)}${view.staged ? "&staged=true" : ""}`
+          : `/workspace/git/commit-diff?commit_hash=${encodeURIComponent(view.sha)}`,
         { headers },
       );
       setDiff(res?.diff || "");
@@ -375,7 +382,19 @@ export function GitPage({ chatId }: { chatId: string | null }) {
     try {
       await request(path, { method: "POST", body: body ?? {}, headers });
       await reload();
-      if (diffPath) await viewDiff({ path: diffPath });
+      // 仅文件 diff 需要随工作区变化重拉；commit diff 不随 action 变化，保持原视图。
+      if (diffView?.kind === "file") {
+        try {
+          const res = await request<{ diff?: string }>(
+            `/workspace/git/diff?path=${encodeURIComponent(diffView.path)}${diffView.staged ? "&staged=true" : ""}`,
+            { headers },
+          );
+          setDiff(res?.diff || "");
+        } catch {
+          // 文件可能已被丢弃/取消暂存，diff 不再可用
+          setDiff("");
+        }
+      }
     } catch (err) {
       setError(errorText(err));
     }
@@ -404,7 +423,7 @@ export function GitPage({ chatId }: { chatId: string | null }) {
             ) : (
               changes.map((file) => (
                 <div className="list-row" key={`${file.path}-${file.staged}`}>
-                  <div className="list-main" style={{ cursor: "pointer" }} onClick={() => void viewDiff(file)}>
+                  <div className="list-main" style={{ cursor: "pointer" }} onClick={() => void viewDiff({ kind: "file", path: file.path, staged: !!file.staged })}>
                     <div className="list-title">
                       <span className="badge">{file.status || "M"}</span>
                       <span className="name" style={{ fontFamily: "var(--ds-font-family-code)", fontSize: 12.5 }}>
@@ -458,12 +477,20 @@ export function GitPage({ chatId }: { chatId: string | null }) {
             </button>
           </div>
 
-          {diffPath ? (
+          {diffView ? (
             <div className="card" style={{ marginTop: 12 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                <span style={{ fontFamily: "var(--ds-font-family-code)", fontSize: 12 }}>{diffPath}</span>
+                <span style={{ fontFamily: "var(--ds-font-family-code)", fontSize: 12 }}>
+                  {diffView.kind === "commit" ? `commit ${diffView.sha.slice(0, 8)}` : diffView.path}
+                </span>
                 <div style={{ flex: 1 }} />
-                <button className="icon-btn" onClick={() => setDiffPath("")}>
+                <button
+                  className="icon-btn"
+                  onClick={() => {
+                    setDiffView(null);
+                    setDiff("");
+                  }}
+                >
                   <IconX size={14} />
                 </button>
               </div>
@@ -512,15 +539,7 @@ export function GitPage({ chatId }: { chatId: string | null }) {
                 <div className="list-side">
                   <button
                     className="btn small ghost"
-                    onClick={() => {
-                      setDiffPath(`commit ${String(c.hash).slice(0, 8)}`);
-                      request<{ diff?: string }>(
-                        `/workspace/git/commit-diff?commit_hash=${encodeURIComponent(c.hash)}`,
-                        { headers },
-                      )
-                        .then((r) => setDiff(r?.diff || ""))
-                        .catch((err) => setError(errorText(err)));
-                    }}
+                    onClick={() => void viewDiff({ kind: "commit", sha: String(c.hash) })}
                   >
                     查看
                   </button>
@@ -806,6 +825,15 @@ export function ChannelsPage() {
   const [qrStatus, setQrStatus] = useState<string | null>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  // draft 是否存在未保存修改：为 true 时 reload 不覆盖用户草稿
+  const dirtyRef = useRef(false);
+  // 上一次同步进 draft 的渠道名，用于区分「首次进入/切换渠道」与「数据刷新」
+  const syncedSelectedRef = useRef("");
+  const mountedRef = useRef(true);
+  // 扫码轮询序号：取消/卸载/切换渠道/重新发起都会使旧循环失效
+  const qrSeqRef = useRef(0);
   const [schemas, setSchemas] = useState<Record<string, any>>({});
   const [view, setView] = useState<"form" | "json">("form");
   const [msgOpen, setMsgOpen] = useState(false);
@@ -820,6 +848,15 @@ export function ChannelsPage() {
     request<Record<string, any>>("/config/channels/schemas")
       .then((res) => setSchemas(res || {}))
       .catch(() => setSchemas({}));
+  }, []);
+
+  // 组件卸载时使所有在途扫码轮询失效，防止卸载后继续 setState。
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      qrSeqRef.current += 1;
+    };
   }, []);
 
   const fields: any[] = schemas?.[selected]?.config_fields || [];
@@ -901,36 +938,45 @@ export function ChannelsPage() {
     }
     const next = { ...parsedDraft, [name]: value };
     setDraft(JSON.stringify(next, null, 2));
+    dirtyRef.current = true;
   }
 
   async function startQr() {
     if (!selected) return;
+    // 递增序号，使仍在跑的旧轮询循环失效，避免重复启动多个循环
+    const seq = ++qrSeqRef.current;
     setBusy(true);
     setQrStatus("正在获取二维码…");
     try {
       const res = await request<any>(
         `/config/channels/${encodeURIComponent(selected)}/qrcode`,
       );
+      if (seq !== qrSeqRef.current || !mountedRef.current) return;
       const img = res?.qrcode_img || res?.image || null;
       const token = res?.poll_token || res?.token || null;
       setQrImage(img);
       setQrToken(token);
       setQrStatus("等待扫码…");
-      if (token) void pollQr(selected, token);
+      if (token) void pollQr(selected, token, seq);
     } catch (err) {
-      setQrStatus(`获取二维码失败：${errorText(err)}`);
+      if (seq === qrSeqRef.current && mountedRef.current) {
+        setQrStatus(`获取二维码失败：${errorText(err)}`);
+      }
     } finally {
-      setBusy(false);
+      if (seq === qrSeqRef.current) setBusy(false);
     }
   }
 
-  async function pollQr(name: string, token: string) {
+  async function pollQr(name: string, token: string, seq: number) {
     for (let i = 0; i < 30; i += 1) {
       await new Promise((r) => setTimeout(r, 2500));
+      // 本循环已被作废（取消/卸载/切换渠道/重新发起）或组件已卸载 → 直接退出
+      if (seq !== qrSeqRef.current || !mountedRef.current || selectedRef.current !== name) return;
       try {
         const st = await request<any>(
           `/config/channels/${encodeURIComponent(name)}/qrcode/status?token=${encodeURIComponent(token)}`,
         );
+        if (seq !== qrSeqRef.current || !mountedRef.current) return;
         const status = String(st?.status || "");
         const creds = st?.credentials;
         setQrStatus(`状态：${status}${creds && Object.keys(creds).length ? " · 已获取凭据" : ""}`);
@@ -944,7 +990,11 @@ export function ChannelsPage() {
           } catch {
             mergedJson = null;
           }
-          if (mergedJson) setDraft(mergedJson);
+          if (mergedJson) {
+            setDraft(mergedJson);
+            // 扫码合并属于程序化更新，同样视为未保存草稿
+            dirtyRef.current = true;
+          }
           if (mergedJson && window.confirm("扫码成功，是否立即保存该渠道配置？")) {
             try {
               await request(`/config/channels/${encodeURIComponent(name)}`, {
@@ -952,6 +1002,7 @@ export function ChannelsPage() {
                 body: mergedObj,
               });
               setMessage("扫码成功，已保存配置");
+              dirtyRef.current = false;
               reload();
             } catch (err) {
               setMessage(`扫码成功但保存失败：${errorText(err)}`);
@@ -962,6 +1013,7 @@ export function ChannelsPage() {
         }
         break;
       } catch (err) {
+        if (seq !== qrSeqRef.current || !mountedRef.current) return;
         setQrStatus(`查询失败：${errorText(err)}`);
         break;
       }
@@ -969,6 +1021,8 @@ export function ChannelsPage() {
   }
 
   async function cancelQr() {
+    // 递增序号使在途轮询循环失效，避免取消后继续 setQrStatus
+    qrSeqRef.current += 1;
     try {
       if (selected && qrToken) {
         await request(
@@ -1006,7 +1060,15 @@ export function ChannelsPage() {
 
   useEffect(() => {
     if (selected && channels[selected] !== undefined) {
-      setDraft(JSON.stringify(channels[selected], null, 2));
+      if (dirtyRef.current && syncedSelectedRef.current === selected) {
+        // 数据被刷新但用户有未保存修改 → 保留草稿，仅提示
+        setMessage("配置已刷新，当前草稿未覆盖");
+      } else {
+        // 首次进入该渠道、刚切换渠道、或无未保存修改 → 正常同步
+        setDraft(JSON.stringify(channels[selected], null, 2));
+        dirtyRef.current = false;
+      }
+      syncedSelectedRef.current = selected;
     }
   }, [selected, channels]);
 
@@ -1020,6 +1082,8 @@ export function ChannelsPage() {
         body: parsed,
       });
       setMessage("已保存");
+      // 保存成功后草稿即服务端状态，清 dirty 让 reload 回填最新配置
+      dirtyRef.current = false;
       reload();
     } catch (err) {
       setMessage(`保存失败：${errorText(err)}`);
@@ -1358,7 +1422,10 @@ export function ChannelsPage() {
                       style={{ height: 420, padding: 10, fontFamily: "var(--ds-font-family-code)", fontSize: 12.5, lineHeight: 1.5, resize: "vertical" }}
                       value={draft}
                       spellCheck={false}
-                      onChange={(e) => setDraft(e.target.value)}
+                      onChange={(e) => {
+                        setDraft(e.target.value);
+                        dirtyRef.current = true;
+                      }}
                     />
                   )}
                 </>

@@ -907,8 +907,12 @@ export function ChatPage(props: ChatPageProps) {
   // detect that the chat switched (or a newer load started) and drop its
   // results instead of writing a stale cursor into another chat's state.
   const loadOlderSeqRef = useRef(0);
+  // Latest attachments snapshot so cleanup paths (chat switch / unmount) can
+  // revoke preview object URLs without needing them in effect deps.
+  const attachmentsRef = useRef<UploadedAttachment[]>(attachments);
 
   chatRef.current = chat;
+  attachmentsRef.current = attachments;
 
   const flushNow = useCallback(() => {
     if (flushTimerRef.current !== null) {
@@ -1011,6 +1015,11 @@ export function ChatPage(props: ChatPageProps) {
     smoothToBottomRef.current = false;
     setAtBottom(true);
     setError(null);
+    // Release the outgoing chat's attachment preview object URLs. Duplicate
+    // revokes (e.g. URLs already released by handleSend) are harmless.
+    for (const att of attachmentsRef.current) {
+      if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+    }
     setAttachments([]);
     setInput("");
     const ctrl = abortRef.current;
@@ -1111,6 +1120,10 @@ export function ChatPage(props: ChatPageProps) {
       abortRef.current?.abort();
       abortRef.current = null;
       runTokenRef.current += 1;
+      // Release any attachment preview object URLs still pending.
+      for (const att of attachmentsRef.current) {
+        if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+      }
     };
   }, []);
 
@@ -1539,12 +1552,15 @@ export function ChatPage(props: ChatPageProps) {
           }
         }
       }
-      // Reconnect found no live run (it may have just finished): pull the
-      // persisted history once so the latest output is not left missing.
+      // The stream ended without a terminal state (the reconnect loop above
+      // may have swallowed errors): reconcile against the persisted history
+      // on BOTH the send and reconnect paths — a silently dropped stream must
+      // never leave a half answer behind without either reconciled history or
+      // a visible error.
+      let reconciled = false;
       if (
         !fold.finished &&
         !fold.error &&
-        content === null &&
         !controller.signal.aborted &&
         runTokenRef.current === runToken
       ) {
@@ -1565,10 +1581,28 @@ export function ChatPage(props: ChatPageProps) {
             setHistoryHasMore(!!hist.history?.has_more);
             setLastTurnId(lastTurnIdOf(hist.messages || []));
             setError(null);
+            // History confirms the run is no longer active server-side:
+            // nothing left to flag.
+            reconciled = hist.status !== "running";
           }
         } catch {
           /* keep the current projection */
         }
+      }
+      // Still no terminal state and not aborted: surface the silent drop so
+      // the UI shows an error instead of a truncated answer. Note the fold
+      // may have been replaced by the history reconciliation above, so write
+      // to the live foldRef.current rather than the captured `fold`.
+      const live = foldRef.current;
+      if (
+        runTokenRef.current === runToken &&
+        !controller.signal.aborted &&
+        !live.finished &&
+        !live.error &&
+        !reconciled
+      ) {
+        live.error = live.error || "连接已中断，回答可能不完整";
+        scheduleFlush();
       }
     } catch (err) {
       const e = err as Error & { status?: number };
@@ -1711,8 +1745,16 @@ export function ChatPage(props: ChatPageProps) {
     try {
       await qp.stopChat(chat.id);
     } catch (err) {
+      // Server-side stop failed: surface the message but still abort locally
+      // below so the UI never keeps spinning; a later send starts a fresh run.
       setError((err as Error).message);
     }
+    // Local fallback: kill the client stream regardless of the stop result.
+    // The AbortError path inside runStream marks the fold as stopped and its
+    // finally block resets the streaming state, so the next send works
+    // normally. runTokenRef is deliberately left untouched so the in-flight
+    // run's finally block still owns the cleanup.
+    abortRef.current?.abort();
   }
 
   function normalizeClipboardFile(file: File, index: number): File {
