@@ -91,6 +91,9 @@ export function textOfContent(content: unknown): string {
       if (b.type === "text" || b.type === "input_text" || b.type === "output_text")
         return String(b.text ?? "");
       if (b.type === "refusal") return String(b.refusal ?? "");
+      // Some OpenAI-compatible backends emit content-like blocks without an
+      // explicit `type` (e.g. reasoning payloads); keep their text readable.
+      if (typeof b.text === "string" && !b.type) return b.text;
       return "";
     })
     .filter(Boolean)
@@ -116,6 +119,8 @@ function attachmentsOf(content: unknown): UserAttachment[] {
   }
   return out;
 }
+
+const REASONING_TYPES = new Set(["reasoning", "thinking", "thought"]);
 
 const TOOL_CALL_TYPES = new Set([
   "tool_call",
@@ -278,7 +283,11 @@ export function projectHistory(messages: unknown[]): ChatProjection {
 
     if (role === "assistant" || role === "system") {
       const text = textOfContent(m.content);
-      const isReasoning = type === "reasoning";
+      const isReasoning =
+        REASONING_TYPES.has(type) ||
+        blocks.some(
+          (b) => b && typeof b === "object" && REASONING_TYPES.has(String(b.type || "")),
+        );
       if (isReasoning) {
         if (lastAssistant) {
           lastAssistant.reasoning = [lastAssistant.reasoning, text]
@@ -498,7 +507,10 @@ export function applyStreamEvent(state: StreamFoldState, ev: any): void {
       return;
     }
 
-    if (type === "reasoning") {
+    if (
+      REASONING_TYPES.has(type) ||
+      blocks.some((b) => b && typeof b === "object" && REASONING_TYPES.has(String(b.type || "")))
+    ) {
       state.messageKinds[msgId] = "reasoning";
       const existing = findItem(state, msgId);
       if (existing && existing.kind === "assistant") {
@@ -557,7 +569,9 @@ export function applyStreamEvent(state: StreamFoldState, ev: any): void {
   if (ev.object === "content") {
     const msgId = String(ev.msg_id || "");
     if (!msgId) return;
-    const kind = state.messageKinds[msgId] || "message";
+    const kind = REASONING_TYPES.has(String(ev.type || ""))
+      ? "reasoning"
+      : state.messageKinds[msgId] || "message";
     if (kind === "reasoning") {
       const item = findItem(state, msgId) as AssistantItem | undefined;
       if (item && item.kind === "assistant") {

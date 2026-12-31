@@ -354,25 +354,75 @@ function toolIcon(name: string): React.ReactNode {
   return <IconWrench size={14} />;
 }
 
-function summarizeArgs(args: string): string {
+function pathBase(raw: string): string {
+  const parts = String(raw || "").split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] || String(raw || "");
+}
+
+function parseToolArgs(args: string): Record<string, unknown> | null {
   const raw = String(args || "").trim();
-  if (!raw) return "";
+  if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      for (const key of ["title", "description", "command", "cmd", "file_path", "path", "query", "pattern", "url", "prompt"]) {
-        const value = (parsed as Record<string, unknown>)[key];
-        if (typeof value === "string" && value.trim()) {
-          const line = value.trim().split(/\r?\n/)[0];
-          return line.length > 120 ? `${line.slice(0, 117)}…` : line;
-        }
-      }
-    }
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
   } catch {
-    /* not JSON — fall back to raw text */
+    return null;
   }
-  const firstLine = raw.split(/\r?\n/)[0] || "";
-  return firstLine.length > 120 ? `${firstLine.slice(0, 117)}…` : firstLine;
+}
+
+/** Human-friendly one-line summary for a collapsed tool row. */
+function summarizeTool(tool: ToolCallItem): string {
+  const name = String(tool.name || "").toLowerCase();
+  const args = parseToolArgs(tool.args);
+  const str = (key: string) => {
+    const v = args?.[key];
+    return typeof v === "string" ? v.trim() : "";
+  };
+  const clip = (value: string) => {
+    const line = value.split(/\r?\n/)[0] || "";
+    return line.length > 120 ? `${line.slice(0, 117)}…` : line;
+  };
+
+  if (name === "grep_search" || name.includes("grep")) {
+    const pattern = str("pattern") || str("query") || str("regex") || str("text");
+    const out = String(tool.output || "");
+    const count = out.trim() ? out.replace(/\r?\n$/, "").split(/\r?\n/).length : 0;
+    if (pattern) return `${clip(pattern)}${count ? ` ${count}匹配` : ""}`;
+    return "";
+  }
+  if (name === "memory_search" || name.includes("memory_search")) {
+    return clip(str("query") || str("text") || str("question"));
+  }
+  if (name === "glob_search" || name.includes("glob")) {
+    return clip(str("pattern") || str("query"));
+  }
+  if (
+    name === "read_file" ||
+    name === "view_file" ||
+    name.startsWith("file_tools_read") ||
+    name === "write_file" ||
+    name === "append_file" ||
+    name === "edit_file" ||
+    name === "replace_text" ||
+    name.startsWith("file_tools_write") ||
+    name.startsWith("file_tools_append") ||
+    name.startsWith("file_tools_replace")
+  ) {
+    const file = str("file_path") || str("path") || str("file") || str("target_file");
+    return file ? clip(pathBase(file)) : "";
+  }
+  if (args) {
+    for (const key of ["title", "description", "command", "cmd", "query", "pattern", "url", "prompt", "file_path", "path"]) {
+      const value = str(key);
+      if (!value) continue;
+      if (key === "file_path" || key === "path") return clip(pathBase(value));
+      return clip(value);
+    }
+  }
+  const raw = String(tool.args || "").trim();
+  return raw ? clip(raw) : "";
 }
 
 function prettyArgs(args: string): string {
@@ -382,17 +432,6 @@ function prettyArgs(args: string): string {
   } catch {
     return raw;
   }
-}
-
-function reasoningPreview(text: string): string {
-  for (const line of String(text || "").split(/\r?\n/)) {
-    const flat = line
-      .replace(/^[\s#>*`\-]+/, "")
-      .replace(/\*\*|__|`/g, "")
-      .trim();
-    if (flat) return flat.length > 96 ? `${flat.slice(0, 94)}…` : flat;
-  }
-  return "";
 }
 
 function toolStatusLabel(status: string): string {
@@ -413,9 +452,15 @@ const ToolBlock = memo(function ToolBlock({ tool }: { tool: ToolCallItem }) {
   const shownOutput = outputTooLong && !showAllOutput
     ? `${fullOutput.slice(0, TOOL_OUTPUT_MAX)}\n…（已截断，共 ${fullOutput.length} 字）`
     : fullOutput;
-  const summary =
-    summarizeArgs(tool.args) ||
-    (tool.output ? String(tool.output).split(/\r?\n/)[0] : "");
+  const summary = summarizeTool(tool);
+  const rawName = String(tool.name || "");
+  const lowerName = rawName.toLowerCase();
+  const displayName =
+    lowerName === "execute_shell_command" || lowerName === "shell" || lowerName === "bash"
+      ? tool.status === "completed"
+        ? "已执行"
+        : "执行命令"
+      : toolDisplayName(rawName);
 
   async function copy(kind: "args" | "output") {
     const value = kind === "args" ? prettyArgs(tool.args) : fullOutput;
@@ -436,7 +481,7 @@ const ToolBlock = memo(function ToolBlock({ tool }: { tool: ToolCallItem }) {
           <IconChevronRight size={14} />
         </span>
         <span className="tool-icon">{toolIcon(tool.name)}</span>
-        <span className="tool-name">{toolDisplayName(tool.name)}</span>
+        <span className="tool-name">{displayName}</span>
         {summary ? <span className="tool-summary">{summary}</span> : null}
         {status ? (
           <span className={`badge ${tool.status === "failed" ? "err" : "warn"}`}>{status}</span>
@@ -543,7 +588,6 @@ const ReasoningRow = memo(function ReasoningRow({
   status?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const preview = reasoningPreview(text);
   const thinking = !!live && status === "in_progress";
   return (
     <details className="reason-row" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
@@ -554,7 +598,6 @@ const ReasoningRow = memo(function ReasoningRow({
         <span className="reason-label">
           <span className="reason-spark" aria-hidden="true">✦</span>思考
         </span>
-        <span className="reason-preview">{preview || (thinking ? "思考中…" : "")}</span>
         {thinking ? <span className="reason-state">思考中</span> : null}
       </summary>
       {open ? (
@@ -672,12 +715,7 @@ const TurnProcessGroup = memo(function TurnProcessGroup({
               return (
                 <div className="process-reason" key={`${item.kind}:${item.id}:${idx}`}>
                   {item.reasoning.trim() ? (
-                    <>
-                      <div className="tool-label">思考过程</div>
-                      <div className="process-reason-md">
-                        <MarkdownBody text={item.reasoning} />
-                      </div>
-                    </>
+                    <ReasoningRow text={item.reasoning} live={false} status="completed" />
                   ) : null}
                   {item.text.trim() ? (
                     <div className="process-msg">
