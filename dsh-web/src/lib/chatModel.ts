@@ -516,6 +516,13 @@ export function applyStreamEvent(state: StreamFoldState, ev: any): void {
       if (existing && existing.kind === "assistant") {
         // A terminal response re-emits completed reasoning messages; never
         // copy that text into the visible answer body.
+        // If content deltas arrived before the message-typed reasoning event,
+        // they were provisionally stored as answer text; move them into the
+        // collapsed reasoning bucket instead of exposing them in the body.
+        if (existing.text) {
+          if (!existing.reasoning.trim()) existing.reasoning = existing.text;
+          existing.text = "";
+        }
         if (text && !existing.reasoning.trim()) existing.reasoning = text;
         existing.status = status;
       } else {
