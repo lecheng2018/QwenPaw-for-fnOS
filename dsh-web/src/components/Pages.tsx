@@ -1065,6 +1065,30 @@ export function McpPage() {
 
 /* ------------------------------------------------------------------ models */
 
+function poolProviderSelectedIds(provider: ModelProvider | null | undefined): Set<string> {
+  const ids = new Set<string>();
+  if (!provider) return ids;
+  for (const m of (provider.models || []) as any[]) {
+    if (m && m.id !== undefined) ids.add(String(m.id));
+  }
+  for (const m of ((provider as any).extra_models || []) as any[]) {
+    if (m && m.id !== undefined) ids.add(String(m.id));
+  }
+  return ids;
+}
+
+function poolErrorMessage(raw: string, selected: boolean): string {
+  if (selected && /already exists/i.test(raw)) return "该模型已在模型池中";
+  if (/Choose another default model first/i.test(raw)) return "该模型是当前默认模型，请先切换默认模型后再移除";
+  if (/Model '([^']+)' not found/i.test(raw)) {
+    return raw.replace(/Model '([^']+)' not found/i, "未找到模型 $1");
+  }
+  if (/cannot be added: (.+)/i.test(raw)) {
+    return raw.replace(/Model '([^']+)' cannot be added: (.+)/i, "模型 $1 无法加入：$2");
+  }
+  return raw;
+}
+
 export function ModelsPage() {
   const { data, setData, loading, error, reload } = useLoad(() => qp.listModels());
   const providers = data || [];
@@ -1088,9 +1112,13 @@ export function ModelsPage() {
   const [poolSearch, setPoolSearch] = useState("");
   const [poolData, setPoolData] = useState<any>(null);
   const [poolMsg, setPoolMsg] = useState<string | null>(null);
+  const [poolDelta, setPoolDelta] = useState<Record<string, Record<string, boolean>>>({});
   const [disabledOpen, setDisabledOpen] = useState(false);
   const [unconfiguredOpen, setUnconfiguredOpen] = useState(false);
   const [hasLocalModels, setHasLocalModels] = useState(false);
+  useEffect(() => {
+    setPoolDelta({});
+  }, [data]);
   useEffect(() => {
     qp.listPlugins()
       .then((plugins) => {
@@ -1140,6 +1168,15 @@ export function ModelsPage() {
   }
 
   async function setModelInPool(providerId: string, modelId: string, selected: boolean) {
+    const setDelta = (value: boolean | null) => {
+      setPoolDelta((prev) => {
+        const cur = { ...(prev[providerId] || {}) };
+        if (value === null) delete cur[modelId];
+        else cur[modelId] = value;
+        return { ...prev, [providerId]: cur };
+      });
+    };
+    setDelta(selected);
     try {
       await requestJson(
         `/models/${encodeURIComponent(providerId)}/models/${encodeURIComponent(modelId)}/pool`,
@@ -1149,7 +1186,15 @@ export function ModelsPage() {
       await loadPool(providerId, poolTab, poolSearch, poolData?.offset || 0);
       reload();
     } catch (err) {
-      setPoolMsg(`更新模型池失败：${(err as Error).message}`);
+      const raw = (err as Error).message || String(err);
+      if (selected && /already exists/i.test(raw)) {
+        setPoolMsg(`${modelId} 已在模型池中`);
+        await loadPool(providerId, poolTab, poolSearch, poolData?.offset || 0);
+        reload();
+        return;
+      }
+      setDelta(null);
+      setPoolMsg(`更新模型池失败：${poolErrorMessage(raw, selected)}`);
     }
   }
 
@@ -1419,38 +1464,51 @@ export function ModelsPage() {
                       <div className="muted" style={{ fontSize: 12 }}>
                         共 {poolData.total} 个模型 · 已选 {poolData.selected_count} · 候选 {poolData.candidate_count}
                       </div>
-                      {(poolData.models || []).map((m: any) => (
-                        <div className="list-row" key={m.id} style={{ padding: "8px 2px" }}>
-                          <div className="list-main">
-                            <div className="list-title">
-                              <span className="name" style={{ fontFamily: "var(--ds-font-family-code)", fontSize: 12.5 }}>{m.id}</span>
-                              {m.name && m.name !== m.id ? <span className="badge">{m.name}</span> : null}
-                              {m.model_type ? <span className="badge">{m.model_type}</span> : null}
-                              {m.is_free ? <span className="badge ok">免费</span> : null}
+                      {(poolData.models || []).map((m: any) => {
+                        const providerSelected = poolProviderSelectedIds(provider);
+                        const delta = poolDelta[provider.id]?.[String(m.id)];
+                        const isSelected =
+                          typeof delta === "boolean"
+                            ? delta
+                            : poolTab === "selected" ||
+                              m.source === "user" ||
+                              providerSelected.has(String(m.id)) ||
+                              !!(provider as any).is_local ||
+                              provider.id === "hub-managed";
+                        return (
+                          <div className="list-row" key={m.id} style={{ padding: "8px 2px" }}>
+                            <div className="list-main">
+                              <div className="list-title">
+                                <span className="name" style={{ fontFamily: "var(--ds-font-family-code)", fontSize: 12.5 }}>{m.id}</span>
+                                {m.name && m.name !== m.id ? <span className="badge">{m.name}</span> : null}
+                                {m.model_type ? <span className="badge">{m.model_type}</span> : null}
+                                {m.is_free ? <span className="badge ok">免费</span> : null}
+                                {isSelected ? <span className="badge ok">已加入</span> : null}
+                              </div>
+                            </div>
+                            <div className="list-side">
+                              <button
+                                className="btn small ghost"
+                                onClick={() => {
+                                  requestJson(
+                                    `/models/${encodeURIComponent(provider.id)}/models/${encodeURIComponent(m.id)}/probe-multimodal`,
+                                    { method: "POST" },
+                                  )
+                                    .then((res) => setPoolMsg(`多模态探测 ${m.id}：${JSON.stringify(res).slice(0, 200)}`))
+                                    .catch((err) => setPoolMsg(`探测失败：${(err as Error).message}`));
+                                }}
+                              >
+                                探测多模态
+                              </button>
+                              {isSelected ? (
+                                <button className="btn small ghost danger" onClick={() => void setModelInPool(provider.id, m.id, false)}>移除</button>
+                              ) : (
+                                <button className="btn small" onClick={() => void setModelInPool(provider.id, m.id, true)}>加入</button>
+                              )}
                             </div>
                           </div>
-                          <div className="list-side">
-                            <button
-                              className="btn small ghost"
-                              onClick={() => {
-                                requestJson(
-                                  `/models/${encodeURIComponent(provider.id)}/models/${encodeURIComponent(m.id)}/probe-multimodal`,
-                                  { method: "POST" },
-                                )
-                                  .then((res) => setPoolMsg(`多模态探测 ${m.id}：${JSON.stringify(res).slice(0, 200)}`))
-                                  .catch((err) => setPoolMsg(`探测失败：${(err as Error).message}`));
-                              }}
-                            >
-                              探测多模态
-                            </button>
-                            {poolTab === "selected" ? (
-                              <button className="btn small ghost danger" onClick={() => void setModelInPool(provider.id, m.id, false)}>移除</button>
-                            ) : (
-                              <button className="btn small" onClick={() => void setModelInPool(provider.id, m.id, true)}>加入</button>
-                            )}
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                       {typeof poolData.offset === "number" && (poolData.offset > 0 || poolData.offset + 30 < poolData.total) ? (
                         <div style={{ display: "flex", gap: 8 }}>
                           <button className="btn small" disabled={poolData.offset <= 0} onClick={() => void loadPool(provider.id, poolTab, poolSearch, Math.max(0, poolData.offset - 30))}>上一页</button>
