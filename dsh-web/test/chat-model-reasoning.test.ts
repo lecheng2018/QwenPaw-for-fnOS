@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyStreamEvent, createStreamFold, emptyProjection } from "../src/lib/chatModel";
+import { appendUserMessage, applyStreamEvent, createStreamFold, emptyProjection } from "../src/lib/chatModel";
 
 describe("chatModel reasoning streaming", () => {
   it("moves provisional answer text into reasoning when the message is later typed reasoning", () => {
@@ -51,5 +51,15 @@ describe("chatModel reasoning streaming", () => {
       text: "",
       reasoning: "still thinking",
     });
+  });
+
+  it("resets the elapsed timer anchor when a new user message is appended", () => {
+    const state = createStreamFold(emptyProjection());
+    state.turnStartedAt = 1000;
+    const before = Date.now();
+    appendUserMessage(state, "新的一轮");
+    expect(state.turnStartedAt).toBeGreaterThanOrEqual(before);
+    expect(state.finished).toBe(false);
+    expect(state.error).toBeNull();
   });
 });

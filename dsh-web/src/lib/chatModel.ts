@@ -373,6 +373,9 @@ export function appendUserMessage(
     ...(attachments?.length ? { attachments } : {}),
     ts: Date.now(),
   });
+  // Start a fresh elapsed timer immediately on send; otherwise the composer
+  // inherits the previous turn's turnStartedAt until response.created_at arrives.
+  state.turnStartedAt = Date.now();
   state.finished = false;
   state.error = null;
   state.responseStatus = null;

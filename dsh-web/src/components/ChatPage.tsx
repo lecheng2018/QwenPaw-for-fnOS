@@ -65,7 +65,40 @@ import {
   IconSearch,
   IconWrench,
   IconArrowDown,
+  IconCopy,
 } from "./Icons";
+
+const SENT_HISTORY_KEY = ["qp", "ui", "sent", "history"].join(".");
+const SENT_HISTORY_MAX = 50;
+
+function readSentHistory(): string[] {
+  try {
+    const raw = localStorage.getItem(SENT_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((v): v is string => typeof v === "string" && !!v.trim()).slice(-SENT_HISTORY_MAX)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSentHistory(list: string[]): void {
+  try {
+    localStorage.setItem(SENT_HISTORY_KEY, JSON.stringify(list.slice(-SENT_HISTORY_MAX)));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function formatMessageStamp(ts?: number): string {
+  if (!ts) return "";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 const COMMAND_DESC_ZH: Record<string, string> = {
   advisor: "由更强模型规划并在需要时介入，日常由更便宜的模型执行",
@@ -609,6 +642,53 @@ const ReasoningRow = memo(function ReasoningRow({
   );
 });
 
+const UserMessageView = memo(function UserMessageView({
+  item,
+}: {
+  item: Extract<ChatItem, { kind: "user" }>;
+}) {
+  const [copied, setCopied] = useState(false);
+  const stamp = formatMessageStamp(item.ts);
+  const text = item.text || "";
+  async function copy() {
+    if (!text) return;
+    const ok = await copyTextToClipboard(text);
+    if (!ok) return;
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
+  }
+  return (
+    <div className="msg-user-row">
+      {item.attachments?.length ? (
+        <div className="msg-user-attachments">
+          {item.attachments.map((att, idx) => (
+            <span className="attachment-chip" key={idx}>
+              <span className="name">{att.name || att.type}</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
+      {item.text ? <div className="msg-user-bubble">{item.text}</div> : null}
+      {stamp || text ? (
+        <div className="msg-user-meta">
+          {stamp ? <span className="msg-time">{stamp}</span> : null}
+          {text ? (
+            <button
+              type="button"
+              className="msg-copy-btn"
+              title={copied ? "已复制" : "复制消息"}
+              aria-label={copied ? "已复制" : "复制消息"}
+              onClick={() => void copy()}
+            >
+              {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
 const MessageItemView = memo(function MessageItemView({
   item,
   streaming,
@@ -617,20 +697,7 @@ const MessageItemView = memo(function MessageItemView({
   streaming: boolean;
 }) {
   if (item.kind === "user") {
-    return (
-      <div className="msg-user-row">
-        {item.attachments?.length ? (
-          <div className="msg-user-attachments">
-            {item.attachments.map((att, idx) => (
-              <span className="attachment-chip" key={idx}>
-                <span className="name">{att.name || att.type}</span>
-              </span>
-            ))}
-          </div>
-        ) : null}
-        {item.text ? <div className="msg-user-bubble">{item.text}</div> : null}
-      </div>
-    );
+    return <UserMessageView item={item} />;
   }
   if (item.kind === "tool") return <ToolBlock tool={item} />;
   return (
@@ -910,6 +977,9 @@ export function ChatPage(props: ChatPageProps) {
   // Latest attachments snapshot so cleanup paths (chat switch / unmount) can
   // revoke preview object URLs without needing them in effect deps.
   const attachmentsRef = useRef<UploadedAttachment[]>(attachments);
+  const sentHistoryRef = useRef<string[] | null>(null);
+  const inputHistoryIndexRef = useRef(-1);
+  const inputHistoryDraftRef = useRef("");
 
   chatRef.current = chat;
   attachmentsRef.current = attachments;
@@ -1013,6 +1083,8 @@ export function ChatPage(props: ChatPageProps) {
     if (streamingRef.current && activeStreamChatRef.current === chat?.id) return;
     stickRef.current = true;
     smoothToBottomRef.current = false;
+    inputHistoryIndexRef.current = -1;
+    inputHistoryDraftRef.current = "";
     setAtBottom(true);
     setError(null);
     // Release the outgoing chat's attachment preview object URLs. Duplicate
@@ -1732,11 +1804,14 @@ export function ChatPage(props: ChatPageProps) {
     // The send is committed: clear the composer and release the object-URL
     // previews only now.
     setInput("");
+    inputHistoryIndexRef.current = -1;
+    inputHistoryDraftRef.current = "";
     for (const att of sentAttachments) {
       if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
     }
     setAttachments([]);
     if (textareaRef.current) textareaRef.current.style.height = "";
+    if (rawText) rememberSentPrompt(rawText);
     await runStream(target, content, text, displayAttachments);
   }
 
@@ -1851,14 +1926,97 @@ export function ChatPage(props: ChatPageProps) {
     await uploadAttachmentFiles(files);
   }
 
+  function rememberSentPrompt(text: string) {
+    const t = text.trim();
+    if (!t) return;
+    const prev = sentHistoryRef.current ?? readSentHistory();
+    const next = prev.filter((v) => v !== t);
+    next.push(t);
+    const trimmed = next.slice(-SENT_HISTORY_MAX);
+    sentHistoryRef.current = trimmed;
+    writeSentHistory(trimmed);
+  }
+
+  function inputHistoryTexts(): string[] {
+    const stored = sentHistoryRef.current ?? (sentHistoryRef.current = readSentHistory());
+    const fromChat = projection.items
+      .filter((it): it is Extract<ChatItem, { kind: "user" }> => it.kind === "user")
+      .map((it) => String(it.text || "").trim())
+      .filter(Boolean);
+    const merged = [...stored, ...fromChat];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (let i = merged.length - 1; i >= 0; i -= 1) {
+      const value = merged[i];
+      if (seen.has(value)) continue;
+      seen.add(value);
+      out.unshift(value);
+    }
+    return out;
+  }
+
+  function applyHistoryInput(value: string) {
+    setInput(value);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+      try {
+        el.setSelectionRange(value.length, value.length);
+      } catch {
+        /* ignore */
+      }
+    });
+  }
+
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void handleSend();
+      return;
+    }
+    if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "ArrowUp") {
+      const browsing = inputHistoryIndexRef.current >= 0;
+      // Only intercept when the composer is empty or already browsing history,
+      // so normal multi-line cursor navigation is never stolen.
+      if (!browsing && input !== "") return;
+      const hist = inputHistoryTexts();
+      if (!hist.length) return;
+      e.preventDefault();
+      if (!browsing) {
+        inputHistoryDraftRef.current = input;
+        inputHistoryIndexRef.current = hist.length - 1;
+      } else {
+        inputHistoryIndexRef.current = Math.max(0, inputHistoryIndexRef.current - 1);
+      }
+      applyHistoryInput(hist[inputHistoryIndexRef.current]);
+      return;
+    }
+    if (e.key === "ArrowDown" && inputHistoryIndexRef.current >= 0) {
+      const hist = inputHistoryTexts();
+      e.preventDefault();
+      if (!hist.length) {
+        inputHistoryIndexRef.current = -1;
+        applyHistoryInput(inputHistoryDraftRef.current || "");
+        return;
+      }
+      const next = inputHistoryIndexRef.current + 1;
+      if (next >= hist.length) {
+        inputHistoryIndexRef.current = -1;
+        applyHistoryInput(inputHistoryDraftRef.current || "");
+        inputHistoryDraftRef.current = "";
+      } else {
+        inputHistoryIndexRef.current = next;
+        applyHistoryInput(hist[next]);
+      }
     }
   }
 
   function handleInputChange(value: string) {
+    if (inputHistoryIndexRef.current >= 0) inputHistoryIndexRef.current = -1;
     setInput(value);
     const el = textareaRef.current;
     if (el) {

@@ -13,7 +13,7 @@
 | 宿主方式 B | `dsh-web/serve.mjs` 独立静态目录 + `/api` 反代（HTTP + SSE），默认仅监听 `127.0.0.1`；不经 fnOS 统一网关，不支持 WebSocket |
 | 子路径 | 前端 `index.html` 保留 QwenPaw 的三个 base-path 占位 token（`<base href="/" />`、`<meta name="qwenpaw-base-path" content="" />`、`window.__qpBase = "";`），由内核 `ConsoleIndexResponse` 按 `QWENPAW_BASE_PATH` 改写；资源引用为 Vite 相对路径 `./assets/...` |
 | 未验证 | 未在 fnOS Gateway + 真机入口下实测（本次未改动网关/内核启动参数）；本地以 QwenPaw `2.3.1.post1` 根路径验证页面、API、SSE |
-| 自动化保障 | `dsh-web/test/` 19 个回归用例 / 10 个测试文件（鉴权首登、文件切换竞态、会话切换清理、缓存分叉目标、Loop 模式发送前缀与自定义 Loop 选择、上下文用量弹层、QQ 会话身份重连/发送、刷新后已用计时锚定、中文标签映射、思考折叠与搜索工具摘要、流式 reasoning 先于消息类型到达的归类、纯附件发送与创建失败保留附件）；CI `dsh-web` job 执行依赖安装、单元测试、类型检查与构建 |
+| 自动化保障 | `dsh-web/test/` 21 个回归用例 / 11 个测试文件（鉴权首登、文件切换竞态、会话切换清理、缓存分叉目标、Loop 模式发送前缀与自定义 Loop 选择、上下文用量弹层、QQ 会话身份重连/发送、刷新后已用计时锚定、中文标签映射、思考折叠与搜索工具摘要、流式 reasoning 先于消息类型到达的归类、纯附件发送与创建失败保留附件、消息时间/复制与上下键历史）；CI `dsh-web` job 执行依赖安装、单元测试、类型检查与构建 |
 
 ## 若后续要接入随包（建议拆分实施）
 

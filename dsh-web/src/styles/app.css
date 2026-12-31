@@ -681,6 +681,41 @@ a {
   justify-content: flex-end;
 }
 
+.msg-user-meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  padding-right: 4px;
+  margin-top: -2px;
+  color: var(--c-faint, var(--dsw-alias-label-tertiary));
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.msg-user-meta .msg-time {
+  white-space: nowrap;
+}
+
+.msg-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--c-faint, var(--dsw-alias-label-tertiary));
+  cursor: pointer;
+}
+
+.msg-copy-btn:hover {
+  background: color-mix(in srgb, var(--c-ink, currentColor) 8%, transparent);
+  color: var(--c-ink, var(--dsw-alias-label-primary));
+}
+
 .msg-assistant {
   display: flex;
   flex-direction: column;
