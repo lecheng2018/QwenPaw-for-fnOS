@@ -812,6 +812,7 @@ export function ChatPage(props: ChatPageProps) {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<UploadedAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const [commands, setCommands] = useState<CommandInfo[]>([]);
   const [commandsLoaded, setCommandsLoaded] = useState(false);
   const [lastTurnId, setLastTurnId] = useState<string | null>(null);
@@ -861,6 +862,7 @@ export function ChatPage(props: ChatPageProps) {
   const lastFlushRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadCountRef = useRef(0);
   const localStreamStartRef = useRef<number | null>(null);
   const runTokenRef = useRef(0);
 
@@ -1613,6 +1615,9 @@ export function ChatPage(props: ChatPageProps) {
       }
     }
     setInput("");
+    for (const att of attachments) {
+      if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+    }
     setAttachments([]);
     if (textareaRef.current) textareaRef.current.style.height = "";
 
@@ -1647,10 +1652,64 @@ export function ChatPage(props: ChatPageProps) {
     }
   }
 
-  async function handleFiles(e: ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(e.target.files || []);
-    e.target.value = "";
+  function normalizeClipboardFile(file: File, index: number): File {
+    const rawName = String(file.name || "").trim();
+    const extFromMime = (file.type.split("/")[1] || "png").replace("jpeg", "jpg");
+    const generic = !rawName || /^(image|blob|file)(\.[a-z0-9]+)?$/i.test(rawName);
+    if (!generic) return file;
+    const ts = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${ts.getFullYear()}${pad(ts.getMonth() + 1)}${pad(ts.getDate())}-${pad(ts.getHours())}${pad(ts.getMinutes())}${pad(ts.getSeconds())}`;
+    const suffix = index > 0 ? `-${index + 1}` : "";
+    return new File([file], `screenshot-${stamp}${suffix}.${extFromMime}`, {
+      type: file.type || "application/octet-stream",
+      lastModified: file.lastModified || Date.now(),
+    });
+  }
+
+  function clipboardFiles(data: DataTransfer | null): File[] {
+    if (!data) return [];
+    const out: File[] = [];
+    const seen = new Set<string>();
+    const add = (file: File | null | undefined) => {
+      if (!file) return;
+      const key = `${file.name}|${file.size}|${file.lastModified}|${file.type}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(file);
+    };
+    for (const item of Array.from(data.items || [])) {
+      if (item.kind === "file") add(item.getAsFile());
+    }
+    for (const file of Array.from(data.files || [])) add(file);
+    return out.map((file, index) => normalizeClipboardFile(file, index));
+  }
+
+  function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const files = clipboardFiles(e.clipboardData);
     if (!files.length) return;
+    // Pasted screenshots / copied files: upload them instead of inserting a
+    // filename or image markup into the textarea.
+    e.preventDefault();
+    void uploadAttachmentFiles(files);
+  }
+
+  function handleDrop(e: React.DragEvent<HTMLDivElement>) {
+    const files = Array.from(e.dataTransfer?.files || []);
+    setDragOver(false);
+    if (!files.length) return;
+    e.preventDefault();
+    void uploadAttachmentFiles(files);
+  }
+
+  function removeAttachment(att: UploadedAttachment) {
+    if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+    setAttachments((prev) => prev.filter((a) => a.id !== att.id));
+  }
+
+  async function uploadAttachmentFiles(files: File[]) {
+    if (!files.length) return;
+    uploadCountRef.current += 1;
     setUploading(true);
     try {
       for (const file of files) {
@@ -1674,8 +1733,15 @@ export function ChatPage(props: ChatPageProps) {
         }
       }
     } finally {
-      setUploading(false);
+      uploadCountRef.current = Math.max(0, uploadCountRef.current - 1);
+      if (uploadCountRef.current === 0) setUploading(false);
     }
+  }
+
+  async function handleFiles(e: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    await uploadAttachmentFiles(files);
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -2088,7 +2154,21 @@ export function ChatPage(props: ChatPageProps) {
           <span className="cs-time">已用 {formatElapsed(streamingElapsed)}</span>
         </div>
       ) : null}
-      <div className="composer-card">
+      <div
+        className={`composer-card${dragOver ? " drag-over" : ""}`}
+        onDragOver={(e) => {
+          if (Array.from(e.dataTransfer?.types || []).includes("Files")) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "copy";
+            if (!dragOver) setDragOver(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          setDragOver(false);
+        }}
+        onDrop={handleDrop}
+      >
         {commandMatches.length ? (
           <div className="command-popup">
             {commandMatches.map((cmd) => (
@@ -2109,14 +2189,12 @@ export function ChatPage(props: ChatPageProps) {
         {attachments.length ? (
           <div className="composer-attachments">
             {attachments.map((att) => (
-              <span className="attachment-chip" key={att.id}>
+              <span className="attachment-chip" key={att.id} title={att.name}>
+                {att.previewUrl ? (
+                  <img className="attachment-thumb" src={att.previewUrl} alt="" />
+                ) : null}
                 <span className="name">{att.name}</span>
-                <button
-                  title="移除附件"
-                  onClick={() =>
-                    setAttachments((prev) => prev.filter((a) => a.id !== att.id))
-                  }
-                >
+                <button title="移除附件" onClick={() => removeAttachment(att)}>
                   <IconX size={13} />
                 </button>
               </span>
@@ -2135,6 +2213,7 @@ export function ChatPage(props: ChatPageProps) {
           value={input}
           onChange={(e) => handleInputChange(e.target.value)}
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
         />
         <div className="composer-row">
           <input

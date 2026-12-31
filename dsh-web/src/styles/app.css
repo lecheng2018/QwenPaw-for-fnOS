@@ -1062,6 +1062,16 @@ body[data-ds-dark-theme] .chat-error {
   white-space: nowrap;
 }
 
+.attachment-chip .attachment-thumb {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  margin-left: -5px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: #fff;
+}
+
 .attachment-chip button {
   display: inline-flex;
   border: none;
@@ -4103,6 +4113,11 @@ body[data-ds-dark-theme] .hero-badge {
 .composer-card:focus-within {
   border-color: color-mix(in srgb, var(--c-brand) 55%, var(--c-line-strong));
   box-shadow: var(--sh-soft), 0 0 0 3px color-mix(in srgb, var(--c-brand) 12%, transparent);
+}
+
+.composer-card.drag-over {
+  border-color: var(--c-brand);
+  box-shadow: var(--sh-soft), 0 0 0 3px color-mix(in srgb, var(--c-brand) 18%, transparent);
 }
 
 .composer-input {
