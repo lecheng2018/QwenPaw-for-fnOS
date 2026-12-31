@@ -118,13 +118,34 @@ export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // 请求序号 + mounted 标志：只有最新一次请求的响应允许写状态，
+  // 防止 deps 快速变化时旧响应覆盖新数据，或卸载后 setState
+  const seqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const reload = useCallback(() => {
+    const seq = ++seqRef.current;
+    const isStale = () => !mountedRef.current || seq !== seqRef.current;
     setLoading(true);
     setError(null);
-    loader()
-      .then((value) => setData(value))
-      .catch((err) => setError((err as Error).message || "加载失败"))
-      .finally(() => setLoading(false));
+    return loader()
+      .then((value) => {
+        if (isStale()) return;
+        setData(value);
+      })
+      .catch((err) => {
+        if (isStale()) return;
+        setError((err as Error).message || "加载失败");
+      })
+      .finally(() => {
+        if (isStale()) return;
+        setLoading(false);
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
   useEffect(() => {
@@ -890,6 +911,23 @@ export function PluginsPage() {
 
 /* --------------------------------------------------------------------- mcp */
 
+/**
+ * 解析 stdio 命令参数：支持双/单引号包裹的含空格参数。
+ * 例：`-y "my pkg" 'a  b' -v` → ["-y", "my pkg", "a  b", "-v"]
+ * 引号内的转义不做处理（不要求完美）；未闭合引号退化为按字面切分。
+ */
+function splitQuotedArgs(input: string): string[] {
+  const args: string[] = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(input)) !== null) {
+    if (m[1] !== undefined) args.push(m[1]);
+    else if (m[2] !== undefined) args.push(m[2]);
+    else if (m[3] !== undefined) args.push(m[3]);
+  }
+  return args;
+}
+
 export function McpPage() {
   const { data, setData, loading, error, reload } = useLoad(() => qp.listMcp());
   const [formOpen, setFormOpen] = useState(false);
@@ -930,7 +968,7 @@ export function McpPage() {
     if (form.url.trim()) client.url = form.url.trim();
     if (form.transport === "stdio" && form.command.trim()) {
       client.command = form.command.trim();
-      if (form.args.trim()) client.args = form.args.trim().split(/\s+/);
+      if (form.args.trim()) client.args = splitQuotedArgs(form.args);
     }
     try {
       await requestJson("/mcp", {
@@ -1013,7 +1051,7 @@ export function McpPage() {
                 </select>
                 <input className="input" placeholder="URL（http/sse）" value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} />
                 <input className="input" placeholder="命令（stdio，如 npx）" value={form.command} onChange={(e) => setForm({ ...form, command: e.target.value })} />
-                <input className="input" placeholder="参数（空格分隔）" value={form.args} onChange={(e) => setForm({ ...form, args: e.target.value })} />
+                <input className="input" placeholder="参数（空格分隔，含空格用引号包裹）" value={form.args} onChange={(e) => setForm({ ...form, args: e.target.value })} />
               </div>
               <div>
                 <button className="btn primary" onClick={() => void createClient()}>添加</button>
@@ -2545,16 +2583,21 @@ function toolDescZh(desc?: string): string {
 }
 
 function SecurityJsonEditor({ title, path }: { title: string; path: string }) {
-  const { data, error, reload } = useLoad(() => requestJson<any>(path));
+  const { data, loading, error, reload } = useLoad(() => requestJson<any>(path));
   const [draft, setDraft] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
+  // 单独 loaded 标志：useLoad 的 data 在「请求未返回」和「成功返回 null」时都是 null，
+  // 不能靠 data !== null 判断已返回；改用 loading/error 判定请求已成功结束
+  const [loaded, setLoaded] = useState(false);
   const [ready, setReady] = useState(false);
   useEffect(() => {
-    if (data !== null && data !== undefined && !ready) {
-      setDraft(JSON.stringify(data, null, 2));
+    if (!loaded && !loading && !error) {
+      setLoaded(true);
+      // data 为 null（端点合法返回空）时回退为空对象，避免永远卡「加载中…」
+      setDraft(JSON.stringify(data ?? {}, null, 2));
       setReady(true);
     }
-  }, [data, ready]);
+  }, [loaded, loading, error, data]);
 
   async function save() {
     try {

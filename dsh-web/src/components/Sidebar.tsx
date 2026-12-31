@@ -339,6 +339,17 @@ export function Sidebar(props: SidebarProps) {
         key={chat.id}
         className={`sb-chat-row ${active ? "active" : ""}`}
         onClick={() => openChat(chat.id)}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === "Enter") {
+            openChat(chat.id);
+          } else if (e.key === " ") {
+            e.preventDefault();
+            openChat(chat.id);
+          }
+        }}
+        role="button"
+        tabIndex={0}
         title={chat.name || "未命名会话"}
       >
         <span className={`sb-dot ${running ? "running" : ""}`} />
@@ -518,6 +529,16 @@ export function Sidebar(props: SidebarProps) {
                 className="sb-chat-row"
                 style={{ height: "auto", padding: "6px 10px", alignItems: "flex-start", flexDirection: "column", gap: 2 }}
                 onClick={() => openChat(r.chat.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    openChat(r.chat.id);
+                  } else if (e.key === " ") {
+                    e.preventDefault();
+                    openChat(r.chat.id);
+                  }
+                }}
+                role="button"
+                tabIndex={0}
                 title={r.snippet}
               >
                 <span className="sb-chat-title" style={{ width: "100%" }}>

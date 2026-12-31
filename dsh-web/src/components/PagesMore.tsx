@@ -378,7 +378,8 @@ export function GitPage({ chatId }: { chatId: string | null }) {
     }
   }
 
-  async function action(path: string, body?: unknown) {
+  // 返回是否成功：调用方（如提交按钮）据此决定是否清空输入。
+  async function action(path: string, body?: unknown): Promise<boolean> {
     try {
       await request(path, { method: "POST", body: body ?? {}, headers });
       await reload();
@@ -395,8 +396,10 @@ export function GitPage({ chatId }: { chatId: string | null }) {
           setDiff("");
         }
       }
+      return true;
     } catch (err) {
       setError(errorText(err));
+      return false;
     }
   }
 
@@ -470,7 +473,10 @@ export function GitPage({ chatId }: { chatId: string | null }) {
               className="btn primary"
               disabled={!message.trim() || !changes.some((c) => c.staged)}
               onClick={() => {
-                void action("/workspace/git/commit", { message }).then(() => setMessage(""));
+                // action 失败时不清空提交信息，保留用户输入
+                void action("/workspace/git/commit", { message }).then((ok) => {
+                  if (ok) setMessage("");
+                });
               }}
             >
               提交已暂存
@@ -3150,7 +3156,7 @@ export function EnvPage() {
   const [message, setMessage] = useState<string | null>(null);
   const envs = Array.isArray(data) ? data : [];
 
-  async function saveOne(key: string, value: string) {
+  async function saveOne(key: string, value: string): Promise<boolean> {
     try {
       const next = await request<Array<{ key: string; value: string }>>("/envs", {
         method: "PATCH",
@@ -3158,8 +3164,10 @@ export function EnvPage() {
       });
       setData(Array.isArray(next) ? next : envs);
       setMessage(`已保存 ${key}`);
+      return true;
     } catch (err) {
       setMessage(`保存失败：${errorText(err)}`);
+      return false;
     }
   }
 
@@ -3211,9 +3219,13 @@ export function EnvPage() {
               className="btn primary"
               disabled={!newKey.trim()}
               onClick={() => {
-                void saveOne(newKey.trim(), newValue);
-                setNewKey("");
-                setNewValue("");
+                // 仅在请求成功后清空输入；失败时保留用户已填写的内容
+                void saveOne(newKey.trim(), newValue).then((ok) => {
+                  if (ok) {
+                    setNewKey("");
+                    setNewValue("");
+                  }
+                });
               }}
             >
               添加
@@ -4990,6 +5002,8 @@ export function HubPage() {
   const [autoStart, setAutoStart] = useState(false);
   const [settingsRev, setSettingsRev] = useState<number | null>(null);
   const [settingsDraft, setSettingsDraft] = useState("");
+  // openTab 竞态防护：每次切 tab 递增，请求返回时仅最新 seq 才允许 setState
+  const tabSeqRef = useRef(0);
 
   const HUB_TABS: Array<[typeof tab, string, string]> = [
     ["overview", "概览", "/hub/admin/overview"],
@@ -5002,8 +5016,10 @@ export function HubPage() {
   ];
 
   async function openTab(next: typeof tab) {
+    const seq = ++tabSeqRef.current;
     setTab(next);
     setTabData(null);
+    setTabLoading(false);
     if (!data?.available) return;
     const entry = HUB_TABS.find(([key]) => key === next);
     if (!entry || next === "overview" || next === "runtimes") {
@@ -5013,11 +5029,14 @@ export function HubPage() {
     setTabLoading(true);
     try {
       const res = await request<any>(entry[2]);
+      // 期间用户又切了 tab → 本次结果已过期，丢弃
+      if (seq !== tabSeqRef.current) return;
       setTabData(res);
     } catch (err) {
+      if (seq !== tabSeqRef.current) return;
       setTabData({ __error: errorText(err) });
     } finally {
-      setTabLoading(false);
+      if (seq === tabSeqRef.current) setTabLoading(false);
     }
   }
 
@@ -5033,13 +5052,16 @@ export function HubPage() {
     }
   }, [tab, tabData]);
 
-  async function hubCall(path: string, method: string, body?: unknown, okMsg?: string) {
+  // 返回是否成功：调用方据此决定是否清空表单输入；失败时保留用户输入。
+  async function hubCall(path: string, method: string, body?: unknown, okMsg?: string): Promise<boolean> {
     try {
       await requestJson(path, { method, body });
       setMessage(okMsg || "操作成功");
       await openTab(tab);
+      return true;
     } catch (err) {
       setMessage(`操作失败：${errorText(err)}`);
+      return false;
     }
   }
 
@@ -5141,7 +5163,9 @@ export function HubPage() {
                             "POST",
                             { runtime_id: newRuntimeId.trim(), auto_start: autoStart },
                             `已创建 runtime ${newRuntimeId.trim()}`,
-                          ).then(() => setNewRuntimeId(""))
+                          ).then((ok) => {
+                            if (ok) setNewRuntimeId("");
+                          })
                         }
                       >
                         创建运行时
@@ -5193,9 +5217,9 @@ export function HubPage() {
                         className="btn primary small"
                         disabled={!newUser.username.trim() || !newUser.password}
                         onClick={() =>
-                          void hubCall("/hub/admin/users", "POST", newUser, `已创建用户 ${newUser.username}`).then(() =>
-                            setNewUser({ username: "", password: "", role: "user" }),
-                          )
+                          void hubCall("/hub/admin/users", "POST", newUser, `已创建用户 ${newUser.username}`).then((ok) => {
+                            if (ok) setNewUser({ username: "", password: "", role: "user" });
+                          })
                         }
                       >
                         创建用户
@@ -5233,9 +5257,9 @@ export function HubPage() {
                         className="btn primary small"
                         disabled={!credForm.scope.trim() || !credForm.name.trim()}
                         onClick={() =>
-                          void hubCall("/hub/credentials", "PUT", credForm, "凭据已保存").then(() =>
-                            setCredForm({ ...credForm, name: "", value: "" }),
-                          )
+                          void hubCall("/hub/credentials", "PUT", credForm, "凭据已保存").then((ok) => {
+                            if (ok) setCredForm({ ...credForm, name: "", value: "" });
+                          })
                         }
                       >
                         保存凭据
@@ -5277,8 +5301,10 @@ export function HubPage() {
                         className="btn primary small"
                         disabled={!pullRef.trim()}
                         onClick={() => {
-                          void hubCall("/hub/images/pulls", "POST", { reference: pullRef.trim() }, "已开始拉取镜像");
-                          setPullRef("");
+                          // 拉取成功后再清空输入；失败保留镜像引用
+                          void hubCall("/hub/images/pulls", "POST", { reference: pullRef.trim() }, "已开始拉取镜像").then((ok) => {
+                            if (ok) setPullRef("");
+                          });
                         }}
                       >
                         拉取镜像
