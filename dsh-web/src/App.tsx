@@ -308,7 +308,13 @@ export default function App() {
     const onUnauthorized = () => {
       qp.authStatus()
         .then((status) => {
-          if (status && (status as any).enabled) setNeedLogin(true);
+          if (status && (status as any).enabled) {
+            // Drop the stale token before showing the login screen so the
+            // shell never retries requests with a token the server rejected.
+            setApiToken("");
+            setNeedLogin(true);
+          }
+          // Auth disabled: a 401 here is endpoint-specific; stay logged in.
         })
         .catch(() => undefined);
     };

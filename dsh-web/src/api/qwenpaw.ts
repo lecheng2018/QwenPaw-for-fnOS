@@ -1,4 +1,11 @@
-import { apiUrl, authHeaders, getActiveAgentId, readSse, request } from "./client";
+import {
+  apiUrl,
+  authHeaders,
+  getActiveAgentId,
+  notifyUnauthorized,
+  readSse,
+  request,
+} from "./client";
 
 /* ------------------------------------------------------------------ types */
 
@@ -433,6 +440,7 @@ export const qp = {
       response = await doPost(fallback);
     }
     if (!response.ok) {
+      notifyUnauthorized(response);
       let detail = `HTTP ${response.status}`;
       try {
         const text = await response.text();
@@ -482,7 +490,25 @@ export const qp = {
         signal,
       },
     );
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) {
+      notifyUnauthorized(response);
+      let detail = `HTTP ${response.status}`;
+      try {
+        const text = await response.text();
+        try {
+          const parsed = JSON.parse(text);
+          if (typeof parsed?.detail === "string") detail = parsed.detail;
+          else if (text) detail = text.slice(0, 300);
+        } catch {
+          if (text) detail = text.slice(0, 300);
+        }
+      } catch {
+        /* ignore */
+      }
+      const err = new Error(detail) as Error & { status?: number };
+      err.status = response.status;
+      throw err;
+    }
     const runId = response.headers.get("X-QwenPaw-Run-Id");
     await readSse(response, onEvent);
     return { runId };
@@ -500,7 +526,10 @@ export const qp = {
       headers: authHeaders(),
       body: fd,
     });
-    if (!response.ok) throw new Error(`上传失败：HTTP ${response.status}`);
+    if (!response.ok) {
+      notifyUnauthorized(response);
+      throw new Error(`上传失败：HTTP ${response.status}`);
+    }
     return response.json();
   },
   pushMessages: (sessionId?: string) =>

@@ -25,6 +25,26 @@ export class ApiError extends Error {
   }
 }
 
+/* --------------------------------------------------------- unauthorized */
+
+let lastUnauthorizedAt = 0;
+
+/**
+ * Fire the shell-level "session expired" event for a failed response.
+ * Callers may pass every non-OK response; the helper filters to 401 and
+ * collapses bursts (multiple parallel requests failing at once) so the
+ * login screen is triggered once instead of once per failing request.
+ * Other status codes are ignored — existing error handling is untouched.
+ */
+export function notifyUnauthorized(response: Response): void {
+  if (response.status !== 401 || typeof window === "undefined") return;
+  const now = Date.now();
+  if (now - lastUnauthorizedAt < 2000) return;
+  lastUnauthorizedAt = now;
+  // Let the shell present the login screen instead of leaving stale errors.
+  window.dispatchEvent(new CustomEvent("qwenpaw:unauthorized"));
+}
+
 export function getBasePath(): string {
   const meta = document.querySelector<HTMLMetaElement>(
     'meta[name="qwenpaw-base-path"]',
@@ -136,10 +156,18 @@ export async function request<T = unknown>(
     ...((extraHeaders as Record<string, string>) || {}),
   });
   let response: Response;
-  const timeoutSignal =
-    !rest.signal && !raw && method === "GET" && typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
-      ? AbortSignal.timeout(45000)
-      : undefined;
+  // Default timeouts: GET keeps 45s; non-GET, non-streaming requests get 30s.
+  // Streaming (raw) responses and caller-provided signals are left untouched.
+  const timeoutMs =
+    !rest.signal &&
+    !raw &&
+    typeof AbortSignal !== "undefined" &&
+    "timeout" in AbortSignal
+      ? method === "GET"
+        ? 45000
+        : 30000
+      : 0;
+  const timeoutSignal = timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined;
   try {
     response = await fetch(apiUrl(path), {
       ...rest,
@@ -166,10 +194,7 @@ export async function request<T = unknown>(
       parsed = text;
     }
   }
-  if (response.status === 401 && typeof window !== "undefined") {
-    // Let the shell present the login screen instead of leaving stale errors.
-    window.dispatchEvent(new CustomEvent("qwenpaw:unauthorized"));
-  }
+  notifyUnauthorized(response);
   if (!response.ok) {
     if (cacheKey) getCache.delete(cacheKey);
     let message = `HTTP ${response.status}`;

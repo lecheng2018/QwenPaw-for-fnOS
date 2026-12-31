@@ -903,6 +903,10 @@ export function ChatPage(props: ChatPageProps) {
   const uploadCountRef = useRef(0);
   const localStreamStartRef = useRef<number | null>(null);
   const runTokenRef = useRef(0);
+  // Monotonic token for loadOlderMessages(): lets an in-flight pagination run
+  // detect that the chat switched (or a newer load started) and drop its
+  // results instead of writing a stale cursor into another chat's state.
+  const loadOlderSeqRef = useRef(0);
 
   chatRef.current = chat;
 
@@ -997,6 +1001,9 @@ export function ChatPage(props: ChatPageProps) {
   }, [projection.items, streaming, scrollToBottom]);
 
   useEffect(() => {
+    // Any chat/agent switch invalidates an in-flight loadOlderMessages() so
+    // its stale cursor can never be written into the new chat's state.
+    loadOlderSeqRef.current += 1;
     // A newly created chat already has a live stream running (handleSend
     // created it and started the request); do not reset its fold here.
     if (streamingRef.current && activeStreamChatRef.current === chat?.id) return;
@@ -1098,6 +1105,12 @@ export function ChatPage(props: ChatPageProps) {
         window.clearTimeout(flushTimerRef.current);
         flushTimerRef.current = null;
       }
+      // Abort any in-flight SSE stream on unmount so it cannot keep writing
+      // state after the component is gone; bump the run token too so the
+      // reconnect/retry loops inside runStream bail out immediately.
+      abortRef.current?.abort();
+      abortRef.current = null;
+      runTokenRef.current += 1;
     };
   }, []);
 
@@ -1637,13 +1650,19 @@ export function ChatPage(props: ChatPageProps) {
 
   async function handleSend() {
     const rawText = input.trim();
-    if (!rawText || streaming || uploading) return;
+    // Attachments-only sends are valid: an empty text with attachments is a
+    // message too (e.g. a dropped screenshot with no caption).
+    if ((!rawText && attachments.length === 0) || streaming || uploading) return;
     const text = prepareLoopMessage(rawText, loopModes, loopSelectedId);
     if (loopSelectedId !== "default") setLoopSelectedId("default");
     const content: unknown[] = [];
     if (text) content.push({ type: "text", text });
     const displayAttachments: UserAttachment[] = [];
-    for (const att of attachments) {
+    // Snapshot the attachments before anything async: the composer is only
+    // cleared once the send is actually committed, so a failed createChat can
+    // never lose the user's text, attachments, or preview URLs.
+    const sentAttachments: UploadedAttachment[] = [...attachments];
+    for (const att of sentAttachments) {
       if (att.mime.startsWith("image/")) {
         content.push({ type: "image", image_url: att.stored });
         displayAttachments.push({ type: "image", url: att.stored, name: att.name });
@@ -1652,12 +1671,6 @@ export function ChatPage(props: ChatPageProps) {
         displayAttachments.push({ type: "file", url: att.stored, name: att.name });
       }
     }
-    setInput("");
-    for (const att of attachments) {
-      if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
-    }
-    setAttachments([]);
-    if (textareaRef.current) textareaRef.current.style.height = "";
 
     let target = chat;
     if (!target) {
@@ -1666,18 +1679,30 @@ export function ChatPage(props: ChatPageProps) {
         const created = await qp.createChat({
           session_id: sessionId,
           user_id: "default",
-          name: text.slice(0, 40) || "新会话",
+          name:
+            text.slice(0, 40) ||
+            (sentAttachments.length > 0 ? "图片/文件" : "新会话"),
         });
         target = created;
         foldRef.current = createStreamFold(emptyProjection());
         streamingRef.current = true; // guard the chatId effect against resetting the fold
         onChatCreated(created);
       } catch (err) {
+        // Restore the draft text; attachments (and their preview URLs) were
+        // never touched, so nothing is lost when creation fails.
         setError((err as Error).message || "创建会话失败");
         setInput(text);
         return;
       }
     }
+    // The send is committed: clear the composer and release the object-URL
+    // previews only now.
+    setInput("");
+    for (const att of sentAttachments) {
+      if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+    }
+    setAttachments([]);
+    if (textareaRef.current) textareaRef.current.style.height = "";
     await runStream(target, content, text, displayAttachments);
   }
 
@@ -1733,10 +1758,12 @@ export function ChatPage(props: ChatPageProps) {
   }
 
   function handleDrop(e: React.DragEvent<HTMLDivElement>) {
-    const files = Array.from(e.dataTransfer?.files || []);
-    setDragOver(false);
-    if (!files.length) return;
+    // Always swallow the drop event: an unhandled drop makes the browser
+    // navigate away to the dropped file, even for files we cannot use.
     e.preventDefault();
+    setDragOver(false);
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (!files.length) return;
     void uploadAttachmentFiles(files);
   }
 
@@ -2036,6 +2063,12 @@ export function ChatPage(props: ChatPageProps) {
 
   async function loadOlderMessages() {
     if (!chat || !historyCursor || loadingOlder) return;
+    // Capture the chat and bump the sequence token: if the user switches
+    // chats (or starts another load) mid-pagination, the staleness checks
+    // below drop this run instead of writing a stale cursor into the new
+    // chat's state.
+    const chatId = chat.id;
+    const seq = ++loadOlderSeqRef.current;
     setLoadingOlder(true);
     setOlderError(null);
     try {
@@ -2049,10 +2082,12 @@ export function ChatPage(props: ChatPageProps) {
       // One backend page is capped (≈40 blocks) and can be tool-heavy; keep
       // paging until we surface a few conversation turns (or 4 pages max).
       while (cursor && hasMore && pages < 4 && meaningful < 4) {
-        const page = await qp.getChatMessages(chat.id, {
+        const page = await qp.getChatMessages(chatId, {
           before: cursor,
           limit: 100,
         });
+        // Stale run (chat switched or a newer load started): discard.
+        if (chatRef.current?.id !== chatId || loadOlderSeqRef.current !== seq) return;
         pages += 1;
         const olderProj = projectHistory(page.messages || []);
         const prefix = olderProj.items.filter(
@@ -2066,6 +2101,8 @@ export function ChatPage(props: ChatPageProps) {
         cursor = page.next_before || null;
         hasMore = !!page.has_more;
       }
+      // Final staleness gate before touching any state.
+      if (chatRef.current?.id !== chatId || loadOlderSeqRef.current !== seq) return;
       if (collected.length) {
         flushSync(() => {
           fold.items = [...collected, ...fold.items];
@@ -2080,9 +2117,11 @@ export function ChatPage(props: ChatPageProps) {
         setHistoryCursor(cursor);
         setHistoryHasMore(hasMore && !!cursor);
       }
-      historyCache.delete(chat.id);
+      historyCache.delete(chatId);
     } catch (err) {
-      setOlderError((err as Error).message || "加载更早消息失败");
+      if (chatRef.current?.id === chatId && loadOlderSeqRef.current === seq) {
+        setOlderError((err as Error).message || "加载更早消息失败");
+      }
     } finally {
       setLoadingOlder(false);
     }
@@ -2510,7 +2549,7 @@ export function ChatPage(props: ChatPageProps) {
             <button
               className="composer-send"
               title="发送"
-              disabled={!input.trim() || uploading}
+              disabled={(!input.trim() && attachments.length === 0) || uploading}
               onClick={() => void handleSend()}
             >
               <IconSend size={17} />
@@ -2618,8 +2657,15 @@ export function ChatPage(props: ChatPageProps) {
     </div>
   );
 
+  // Fallback: swallow dragover/drop anywhere on the chat page so dropping a
+  // file outside the composer never navigates the browser to it. The
+  // composer-card handles the real drop handling.
   return (
-    <div className="chat-root">
+    <div
+      className="chat-root"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => e.preventDefault()}
+    >
       <div className="chat-header">
         <div className="chat-header-title">
           <div className="chat-header-name">

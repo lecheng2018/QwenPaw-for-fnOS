@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { apiUrl, authHeaders, request } from "../api/client";
+import { apiUrl, authHeaders, clearApiCache, request } from "../api/client";
 import {
   qp,
   type ChatSpec,
@@ -35,6 +35,8 @@ export function FilesPanel({ onClose }: { onClose?: () => void }) {
   const uploadRef = useRef<HTMLInputElement | null>(null);
   // Monotonic generation for file reads; stale responses are discarded.
   const fileSeqRef = useRef(0);
+  // Monotonic generation for directory loads; stale responses are discarded.
+  const dirSeqRef = useRef(0);
 
   async function uploadFiles(files: FileList | null) {
     if (!files || !files.length) return;
@@ -51,6 +53,9 @@ export function FilesPanel({ onClose }: { onClose?: () => void }) {
         const text = await res.text().catch(() => "");
         throw new Error(text || `HTTP ${res.status}`);
       }
+      // The upload may have changed directory contents; drop any cached
+      // tree response so the reload below fetches fresh data.
+      clearApiCache();
       await load(path);
     } catch (err) {
       setSaveMsg(`上传失败：${(err as Error).message}`);
@@ -60,16 +65,21 @@ export function FilesPanel({ onClose }: { onClose?: () => void }) {
   }
 
   const load = useCallback(async (target: string) => {
+    const seq = ++dirSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const result = await qp.tree(target);
+      // A newer directory load started while this request was in flight:
+      // discard the stale response so the panel never shows the wrong path.
+      if (dirSeqRef.current !== seq) return;
       setPage(result);
       setPath(target);
     } catch (err) {
+      if (dirSeqRef.current !== seq) return;
       setError((err as Error).message || "加载目录失败");
     } finally {
-      setLoading(false);
+      if (dirSeqRef.current === seq) setLoading(false);
     }
   }, []);
 
@@ -309,6 +319,7 @@ function TrajectoryPanel({ chat }: { chat: ChatSpec | null }) {
       );
       const items = Array.isArray(res) ? res : res?.items || [];
       setCalls(Array.isArray(items) ? items : []);
+      setMessage(null);
     } catch (err) {
       setMessage((err as Error).message);
     }
@@ -325,7 +336,11 @@ function TrajectoryPanel({ chat }: { chat: ChatSpec | null }) {
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void load(), 3000);
+    const timer = window.setInterval(() => {
+      // Skip polling while the page is hidden to avoid useless requests.
+      if (typeof document !== "undefined" && document.hidden) return;
+      void load();
+    }, 3000);
     return () => window.clearInterval(timer);
   }, [load]);
 
@@ -386,6 +401,7 @@ function QueuePanel({ chat }: { chat: ChatSpec | null }) {
     try {
       const res = await request<any[]>(`/console/chat/queue/${encodeURIComponent(chat.id)}`);
       setItems(Array.isArray(res) ? res : []);
+      setMessage(null);
     } catch (err) {
       setMessage((err as Error).message);
     }
@@ -393,7 +409,11 @@ function QueuePanel({ chat }: { chat: ChatSpec | null }) {
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void load(), 2000);
+    const timer = window.setInterval(() => {
+      // Skip polling while the page is hidden to avoid useless requests.
+      if (typeof document !== "undefined" && document.hidden) return;
+      void load();
+    }, 2000);
     return () => window.clearInterval(timer);
   }, [load]);
 

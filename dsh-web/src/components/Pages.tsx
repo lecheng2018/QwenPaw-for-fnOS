@@ -22,7 +22,7 @@ import {
   toolDisplayName,
 } from "../lib/labels";
 import { FilesPanel } from "./RightDock";
-import { apiUrl as qpApiUrl, authHeaders as qpAuthHeaders, clearApiCache } from "../api/client";
+import { apiUrl as qpApiUrl, authHeaders as qpAuthHeaders, clearApiCache, getActiveAgentId } from "../api/client";
 const apiUrlRef = qpApiUrl;
 const authHeadersRef = qpAuthHeaders;
 
@@ -1098,6 +1098,8 @@ export function ModelsPage() {
     api_key: "",
     chat_model: "",
   });
+  // API Key 是否被用户实际编辑过：防止「输入后又删空」导致 PUT "" 清空后端密钥
+  const [apiKeyDirty, setApiKeyDirty] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [customOpen, setCustomOpen] = useState(false);
   const [custom, setCustom] = useState({
@@ -1111,6 +1113,10 @@ export function ModelsPage() {
   const [poolTab, setPoolTab] = useState<"all" | "candidates" | "selected">("all");
   const [poolSearch, setPoolSearch] = useState("");
   const [poolData, setPoolData] = useState<any>(null);
+  // 模型池加载序号：只接受最新一次请求的响应，丢弃过期的旧响应
+  const poolLoadSeqRef = useRef(0);
+  // 进行中的 setModelInPool 请求 key（`${providerId}:${modelId}`），用于禁用对应行按钮防连点
+  const [poolLoadingKey, setPoolLoadingKey] = useState<string | null>(null);
   const [poolMsg, setPoolMsg] = useState<string | null>(null);
   const [poolDelta, setPoolDelta] = useState<Record<string, Record<string, boolean>>>({});
   const [disabledOpen, setDisabledOpen] = useState(false);
@@ -1148,6 +1154,7 @@ export function ModelsPage() {
   const disabledProviders = providers.filter((p) => p.enabled === false);
 
   async function loadPool(providerId: string, tab = poolTab, search = poolSearch, offset = 0) {
+    const seq = ++poolLoadSeqRef.current;
     try {
       const params = new URLSearchParams({
         tab,
@@ -1158,16 +1165,22 @@ export function ModelsPage() {
       const res = await requestJson<any>(
         `/models/${encodeURIComponent(providerId)}/pool?${params.toString()}`,
       );
+      // 期间若又发起了新的加载（切 provider / tab / 搜索 / 翻页），丢弃这条旧响应
+      if (seq !== poolLoadSeqRef.current) return;
       setPoolData(res);
       setPoolFor(providerId);
       setPoolTab(tab);
       setPoolSearch(search);
     } catch (err) {
+      if (seq !== poolLoadSeqRef.current) return;
       setPoolMsg(`读取模型池失败：${(err as Error).message}`);
     }
   }
 
   async function setModelInPool(providerId: string, modelId: string, selected: boolean) {
+    const inFlightKey = `${providerId}:${modelId}`;
+    if (poolLoadingKey === inFlightKey) return; // 该行的请求进行中，防连点
+    setPoolLoadingKey(inFlightKey);
     const setDelta = (value: boolean | null) => {
       setPoolDelta((prev) => {
         const cur = { ...(prev[providerId] || {}) };
@@ -1195,6 +1208,8 @@ export function ModelsPage() {
       }
       setDelta(null);
       setPoolMsg(`更新模型池失败：${poolErrorMessage(raw, selected)}`);
+    } finally {
+      setPoolLoadingKey((cur) => (cur === inFlightKey ? null : cur));
     }
   }
 
@@ -1283,6 +1298,7 @@ export function ModelsPage() {
       api_key: String(provider.api_key || ""),
       chat_model: String(provider.chat_model || ""),
     });
+    setApiKeyDirty(false);
     setMessage(null);
   }
 
@@ -1294,7 +1310,8 @@ export function ModelsPage() {
           method: "PUT",
           body: {
             base_url: draft.base_url,
-            ...(draft.api_key !== String(provider.api_key || "") ? { api_key: draft.api_key } : {}),
+            // 仅当用户确实输入过非空 API Key 时才提交；空串一律不提交，避免误清空后端密钥
+            ...(apiKeyDirty && draft.api_key.trim() !== "" ? { api_key: draft.api_key } : {}),
             chat_model: draft.chat_model,
           },
         },
@@ -1311,6 +1328,7 @@ export function ModelsPage() {
         ),
       );
       setEditingId(null);
+      setApiKeyDirty(false);
       setMessage(`已保存 ${provider.name || provider.id}`);
     } catch (err) {
       setMessage(`保存失败：${(err as Error).message}`);
@@ -1418,7 +1436,10 @@ export function ModelsPage() {
                       type="password"
                       placeholder="输入新的 API Key"
                       value={draft.api_key === provider.api_key ? "" : draft.api_key}
-                      onChange={(e) => setDraft({ ...draft, api_key: e.target.value })}
+                      onChange={(e) => {
+                        setDraft({ ...draft, api_key: e.target.value });
+                        if (e.target.value.trim() !== "") setApiKeyDirty(true);
+                      }}
                     />
                   </label>
                   <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5 }}>
@@ -1429,7 +1450,7 @@ export function ModelsPage() {
                     <button className="btn primary" onClick={() => void saveEdit(provider)}>
                       <IconCheck size={14} /> 保存配置
                     </button>
-                    <button className="btn" onClick={() => setEditingId(null)}>取消</button>
+                    <button className="btn" onClick={() => { setEditingId(null); setApiKeyDirty(false); }}>取消</button>
                   </div>
                 </div>
               ) : null}
@@ -1501,9 +1522,9 @@ export function ModelsPage() {
                                 探测多模态
                               </button>
                               {isSelected ? (
-                                <button className="btn small ghost danger" onClick={() => void setModelInPool(provider.id, m.id, false)}>移除</button>
+                                <button className="btn small ghost danger" disabled={poolLoadingKey === `${provider.id}:${m.id}`} onClick={() => void setModelInPool(provider.id, m.id, false)}>移除</button>
                               ) : (
-                                <button className="btn small" onClick={() => void setModelInPool(provider.id, m.id, true)}>加入</button>
+                                <button className="btn small" disabled={poolLoadingKey === `${provider.id}:${m.id}`} onClick={() => void setModelInPool(provider.id, m.id, true)}>加入</button>
                               )}
                             </div>
                           </div>
@@ -1558,13 +1579,13 @@ export function ModelsPage() {
                       {editingId === provider.id ? (
                         <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
                           <input className="input" placeholder="Base URL" value={draft.base_url} onChange={(e) => setDraft({ ...draft, base_url: e.target.value })} />
-                          <input className="input" type="password" placeholder="新 API Key（留空不修改）" value={draft.api_key === provider.api_key ? "" : draft.api_key} onChange={(e) => setDraft({ ...draft, api_key: e.target.value })} />
+                          <input className="input" type="password" placeholder="新 API Key（留空不修改）" value={draft.api_key === provider.api_key ? "" : draft.api_key} onChange={(e) => { setDraft({ ...draft, api_key: e.target.value }); if (e.target.value.trim() !== "") setApiKeyDirty(true); }} />
                           <input className="input" placeholder="默认模型（chat_model）" value={draft.chat_model} onChange={(e) => setDraft({ ...draft, chat_model: e.target.value })} />
                           <div style={{ display: "flex", gap: 8 }}>
                             <button className="btn primary small" onClick={() => void saveEdit(provider)}>
                               <IconCheck size={13} /> 保存配置
                             </button>
-                            <button className="btn small" onClick={() => setEditingId(null)}>取消</button>
+                            <button className="btn small" onClick={() => { setEditingId(null); setApiKeyDirty(false); }}>取消</button>
                           </div>
                         </div>
                       ) : null}
@@ -1611,13 +1632,13 @@ export function ModelsPage() {
                       {editingId === provider.id ? (
                         <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
                           <input className="input" placeholder="Base URL" value={draft.base_url} onChange={(e) => setDraft({ ...draft, base_url: e.target.value })} />
-                          <input className="input" type="password" placeholder="新 API Key（留空不修改）" value={draft.api_key === provider.api_key ? "" : draft.api_key} onChange={(e) => setDraft({ ...draft, api_key: e.target.value })} />
+                          <input className="input" type="password" placeholder="新 API Key（留空不修改）" value={draft.api_key === provider.api_key ? "" : draft.api_key} onChange={(e) => { setDraft({ ...draft, api_key: e.target.value }); if (e.target.value.trim() !== "") setApiKeyDirty(true); }} />
                           <input className="input" placeholder="默认模型（chat_model）" value={draft.chat_model} onChange={(e) => setDraft({ ...draft, chat_model: e.target.value })} />
                           <div style={{ display: "flex", gap: 8 }}>
                             <button className="btn primary small" onClick={() => void saveEdit(provider)}>
                               <IconCheck size={13} /> 保存配置
                             </button>
-                            <button className="btn small" onClick={() => setEditingId(null)}>取消</button>
+                            <button className="btn small" onClick={() => { setEditingId(null); setApiKeyDirty(false); }}>取消</button>
                           </div>
                         </div>
                       ) : null}
@@ -2253,7 +2274,8 @@ export function AgentsPage({
 
 /* ------------------------------------------------------------------- usage */
 
-let agentStatsCache: { ts: number; data: any } | null = null;
+// 按激活 agentId 分键缓存（TTL 180s），避免切换智能体后读到上一个 agent 的统计数据
+const agentStatsCache = new Map<string, { ts: number; data: any }>();
 const AGENT_STATS_CACHE_TTL = 180000;
 
 export function UsagePage() {
@@ -2266,8 +2288,11 @@ export function UsagePage() {
   const usage: TokenUsage | null = data;
 
   const loadStats = useCallback((force = false) => {
-    if (!force && agentStatsCache && Date.now() - agentStatsCache.ts < AGENT_STATS_CACHE_TTL) {
-      setStats(agentStatsCache.data);
+    // 缓存 key 绑定当前激活 agentId：切 agent 后 key 不同，不会误命中旧数据
+    const cacheKey = getActiveAgentId() || "__default__";
+    const cached = agentStatsCache.get(cacheKey);
+    if (!force && cached && Date.now() - cached.ts < AGENT_STATS_CACHE_TTL) {
+      setStats(cached.data);
       setStatsError(null);
       return;
     }
@@ -2275,7 +2300,8 @@ export function UsagePage() {
     setStatsLoading(true);
     requestJson<any>("/agent-stats")
       .then((res) => {
-        agentStatsCache = { ts: Date.now(), data: res };
+        // 响应归属于发起请求时的 agentId（X-Agent-Id 在请求发出时已确定）
+        agentStatsCache.set(cacheKey, { ts: Date.now(), data: res });
         setStats(res);
       })
       .catch((err) => setStatsError((err as Error).message || String(err)))

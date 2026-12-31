@@ -134,7 +134,12 @@ export function TerminalPage({ chatId }: { chatId: string | null }) {
       const list = await request<any[]>(`/terminals/${groupRef.current}`);
       const items = Array.isArray(list) ? list : [];
       setTerminals(items);
-      setActiveId((cur) => cur || items[0]?.id || items[0]?.terminal_id || null);
+      setActiveId((cur) => {
+        const ids = new Set(items.map((t: any) => String(t.id || t.terminal_id)));
+        if (cur && ids.has(String(cur))) return cur;
+        const first = items[0]?.id ?? items[0]?.terminal_id ?? null;
+        return first != null ? String(first) : null;
+      });
       setError(null);
     } catch (err) {
       setError(errorText(err));
@@ -143,6 +148,7 @@ export function TerminalPage({ chatId }: { chatId: string | null }) {
 
   useEffect(() => {
     groupRef.current = chatId || groupRef.current;
+    cursorRef.current = 0;
     void loadList();
   }, [chatId, loadList]);
 
@@ -175,6 +181,7 @@ export function TerminalPage({ chatId }: { chatId: string | null }) {
     if (!activeId) return;
     let stopped = false;
     const tick = async () => {
+      let failures = 0;
       while (!stopped) {
         try {
           const res = await request<{
@@ -186,6 +193,7 @@ export function TerminalPage({ chatId }: { chatId: string | null }) {
             `/terminals/${groupRef.current}/${encodeURIComponent(activeId)}/output?after=${cursorRef.current}`,
           );
           if (stopped) return;
+          failures = 0;
           if (res?.reset) {
             try {
               termRef.current?.reset();
@@ -201,9 +209,17 @@ export function TerminalPage({ chatId }: { chatId: string | null }) {
             termRef.current?.write("\r\n\x1b[90m[进程已退出]\x1b[0m\r\n");
             return;
           }
+          if (!res?.data) {
+            // 无新输出时等待 250ms，避免忙循环打满请求。
+            await new Promise((r) => setTimeout(r, 250));
+          }
         } catch (err) {
-          if (!stopped) setError(errorText(err));
-          return;
+          if (stopped) return;
+          setError(errorText(err));
+          failures += 1;
+          // 失败后等待重试（首次 1000ms，连续失败逐步退避至 10s），不永久停止。
+          await new Promise((r) => setTimeout(r, Math.min(1000 * failures, 10000)));
+          if (stopped) return;
         }
       }
     };
@@ -407,7 +423,13 @@ export function GitPage({ chatId }: { chatId: string | null }) {
                         <button className="btn small" onClick={() => void action("/workspace/git/stage", { paths: [file.path] })}>
                           暂存
                         </button>
-                        <button className="btn small danger" onClick={() => void action("/workspace/git/discard", { paths: [file.path] })}>
+                        <button
+                          className="btn small danger"
+                          onClick={() => {
+                            if (!window.confirm("确认丢弃该文件的未提交修改？此操作不可撤销")) return;
+                            void action("/workspace/git/discard", { paths: [file.path] });
+                          }}
+                        >
                           丢弃
                         </button>
                       </>
@@ -862,7 +884,21 @@ export function ChannelsPage() {
     }
   }, [draft]);
 
+  // 记录 draft 解析错误：解析失败时禁止表单以空对象覆盖原始 JSON。
+  const draftParseError = useMemo(() => {
+    try {
+      JSON.parse(draft);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }, [draft]);
+
   function setField(name: string, value: unknown) {
+    if (draftParseError !== null) {
+      setMessage("当前 JSON 无法解析，请先在 JSON 视图修正后再使用表单");
+      return;
+    }
     const next = { ...parsedDraft, [name]: value };
     setDraft(JSON.stringify(next, null, 2));
   }
@@ -1239,6 +1275,14 @@ export function ChannelsPage() {
                   ) : null}
                   {view === "form" && fields.length ? (
                     <div className="card channel-form-grid">
+                      {draftParseError ? (
+                        <div
+                          className="chat-error"
+                          style={{ gridColumn: "1 / -1", marginBottom: 8, fontSize: 12.5 }}
+                        >
+                          当前 JSON 无法解析（{draftParseError}），请先切换到「JSON」视图修正后再使用表单。
+                        </div>
+                      ) : null}
                       {fields.map((field) => {
                         const value = parsedDraft[field.name];
                         return (
@@ -1795,6 +1839,9 @@ export function MemoryPage({ agentId }: { agentId: string }) {
   const [message, setMessage] = useState<string | null>(null);
   const [scope, setScope] = useState("all");
   const [busy, setBusy] = useState(false);
+  // 打开记忆文件的序号，用于丢弃过期读取结果（切换 agent / 快速切换文件时）。
+  const memoryOpenSeqRef = useRef(0);
+  const memorySelectedRef = useRef<string>("");
   const files = data?.files || [];
   const runtime = data?.runtime;
   const memStatus = data?.status;
@@ -1807,14 +1854,19 @@ export function MemoryPage({ agentId }: { agentId: string }) {
   async function open(file: any) {
     const path = memoryFilePath(file);
     if (!path) return;
+    const seq = ++memoryOpenSeqRef.current;
+    memorySelectedRef.current = path;
     setSelected(path);
     setMessage(null);
     try {
       const res = await request<{ content?: string }>(
         `/workspace/memory/${encodeURIComponent(path)}`,
       );
+      // 仅当本次请求仍是最新一次、且当前选中文件仍匹配时才写入内容，过期结果直接丢弃。
+      if (seq !== memoryOpenSeqRef.current || memorySelectedRef.current !== path) return;
       setContent(res?.content || "");
     } catch (err) {
+      if (seq !== memoryOpenSeqRef.current || memorySelectedRef.current !== path) return;
       setMessage(`读取失败：${errorText(err)}`);
     }
   }
@@ -1842,8 +1894,12 @@ export function MemoryPage({ agentId }: { agentId: string }) {
         { method: "POST" },
       );
       const scopeLabel = MEMORY_SCOPE_ZH[scope] || scope;
-      const ok = !res?.status || res.status === "completed" || res.success !== false;
-      setMessage(ok ? `重建索引（${scopeLabel}）已完成` : `重建索引（${scopeLabel}）：${JSON.stringify(res)}`);
+      const ok = res?.success === true || res?.status === "completed";
+      setMessage(
+        ok
+          ? `重建索引（${scopeLabel}）已完成`
+          : `重建索引（${scopeLabel}）失败：status=${String(res?.status ?? "—")}，success=${String(res?.success ?? "—")}`,
+      );
       reload();
     } catch (err) {
       setMessage(`重建失败：${errorText(err)}`);
@@ -2412,7 +2468,7 @@ export function ModesPage() {
       originalId: String(cfg.id),
       draft: {
         id: String(cfg.id || ""),
-        name: String(cfg.name || "").replace(/ Copy$/, " 副本"),
+        name: String(cfg.name || ""),
         description: String(cfg.description || ""),
         slash_command: String(cfg.slash_command || ""),
         enabled: !!cfg.enabled,
@@ -3316,7 +3372,28 @@ export function BackupPage() {
     }
   }
 
+  async function downloadBackup(b: any) {
+    try {
+      const res = await fetch(apiUrl(`/backups/${encodeURIComponent(b.id)}/export`), {
+        headers: authHeaders(),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${b.name || b.id}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setMessage(`导出失败：${errorText(err)}`);
+    }
+  }
+
   async function confirmRestore() {
+    if (!window.confirm("确认恢复备份并覆盖当前数据？此操作不可撤销")) return;
     const b = restoreTarget;
     if (!b) return;
     const stats: Record<string, any> = restoreDetail?.workspace_stats || {};
@@ -3475,14 +3552,9 @@ export function BackupPage() {
                   <div className="list-desc">{b.description || ""}</div>
                 </div>
                 <div className="list-side">
-                  <a
-                    className="btn small ghost"
-                    href={apiUrl(`/backups/${encodeURIComponent(b.id)}/export`)}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
+                  <button className="btn small ghost" onClick={() => void downloadBackup(b)}>
                     导出
-                  </a>
+                  </button>
                   <button className="btn small" onClick={() => void openRestore(b)}>
                     恢复
                   </button>
@@ -3857,6 +3929,10 @@ export function CommunityPage() {
 
 /* ================================================================= pawapps */
 
+function isSafeHttpUrl(url: unknown): boolean {
+  return typeof url === "string" && /^https?:\/\//i.test(url);
+}
+
 export function PawAppsPage() {
   const { data, loading, error, reload } = useLoad(async () => {
     const res = await request<any>("/pawapps").catch((err) => ({ error: errorText(err) }));
@@ -3915,7 +3991,7 @@ export function PawAppsPage() {
                       </a>
                     </>
                   ) : null}
-                  {app.home_page ? (
+                  {app.home_page && isSafeHttpUrl(app.home_page) ? (
                     <a className="btn small ghost" href={app.home_page} target="_blank" rel="noreferrer">
                       主页
                     </a>
